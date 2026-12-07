@@ -6,6 +6,12 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `compaction.model_triggered` gives the model a `compact` tool so it can summarize older context on its own
+  initiative, without waiting for the automatic threshold and even with automatic compaction off. The tool runs after
+  the current tool batch, keeps tool calls paired with their results, and reports success or failure back to the
+  model. It is off by default and can be enabled in Settings → Context.
+
 ### Fixed
 - Undo and rewind no longer overwrite changes you made after the agent's turn. They take back only the lines the
   agent changed and keep yours, also when you edited a file between two of the turns being rewound (#197). Where you

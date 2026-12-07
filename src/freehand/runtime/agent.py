@@ -243,6 +243,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_output_tokens": "cap on output tokens per model call; null = no cap",
         "parallel_tool_calls": "whether the model may emit several tool calls in one turn (they run in order)",
         "keep_reasoning_items": "keep encrypted reasoning items in the transcript (continuity of reasoning across turns)",
+        "compaction": "optional rolling summaries: enabled adds automatic threshold compaction; model_triggered "
+                      "offers the model a compact tool so it decides when to summarize; reserve_tokens / "
+                      "keep_recent_tokens tune both",
         "workdir": "cwd of bash and the base for relative paths",
         "bash_timeout_s": "default seconds before a bash command is killed (bash may pass timeout_s per call)",
         "tool_output_max_chars": "a tool result longer than this is truncated in the middle in the transcript; "
@@ -270,8 +273,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
 }
 
-def tool_specs(user: str = "root") -> list[dict[str, Any]]:
-    """The one tool, bash. Its description names the account commands run as (root in most task containers)."""
+def tool_specs(user: str = "root", model_compaction: bool = False) -> list[dict[str, Any]]:
+    """The bash tool, plus optionally the model-triggered compact tool. The bash description names the account
+    commands run as (root in most task containers)."""
     specs = _tool_specs(user)
     params = specs[0]["parameters"]
     params["properties"]["description"] = {
@@ -292,6 +296,8 @@ def tool_specs(user: str = "root") -> list[dict[str, Any]]:
         ),
     }
     params["required"].append("description")
+    if model_compaction:
+        specs.append(_compact_spec())
     return specs
 
 
@@ -316,6 +322,38 @@ def _tool_specs(user: str) -> list[dict[str, Any]]:
         },
     },
     ]
+
+
+def _compact_spec() -> dict[str, Any]:
+    return {
+        "type": "function",
+        "name": "compact",
+        "description": (
+            "Summarize older conversation history into a compact checkpoint and keep the most recent messages word "
+            "for word. Call this on your own initiative when the context has grown large and earlier details are no "
+            "longer needed. The harness runs the summarizer after the current batch of tool calls, then the next "
+            "request continues from the summary. Recent tool calls and results are never split. Call it only when "
+            "the older history is large enough to be worth summarizing; do not call it every turn."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string",
+                    "description": ("Required: why you are compacting now, in active voice and in the person's "
+                                    "language. A short sentence, not the summary itself."),
+                },
+                "keep_recent_tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": ("Optional: how many tokens of the newest conversation to keep word for word; "
+                                    "omit for the session default."),
+                },
+            },
+            "required": ["reason"],
+            "additionalProperties": False,
+        },
+    }
 
 
 TOOLS: list[dict[str, Any]] = tool_specs("root")
@@ -363,7 +401,7 @@ def image_part(data: bytes) -> dict[str, Any] | None:
             "detail": "auto"}
 
 
-REQUIRED_ARGS = {"bash": ("command",)}
+REQUIRED_ARGS = {"bash": ("command",), "compact": ("reason",)}
 NO_RESULT = "[harness] this tool call has no result: the agent process stopped before it returned"
 # The APIs' answers to a tool call without a result (Messages, Responses, Chat Completions).
 UNPAIRED = re.compile(r"`tool_use` ids were found without `tool_result` blocks|No tool output found for function call|"
@@ -381,6 +419,14 @@ def invalid_arguments(name: str | None, args: Any) -> str | None:
     t = args.get("timeout_s") if name == "bash" else None
     if t is not None and not (isinstance(t, (int, float)) or (isinstance(t, str) and t.strip().isdigit())):
         return "bash: timeout_s must be a number of seconds; nothing was run"
+    if name == "compact":
+        if not str(args.get("reason") or "").strip():
+            return "compact: reason must be a non-empty string; nothing was compacted"
+        n = args.get("keep_recent_tokens")
+        if isinstance(n, str) and n.strip().isdigit():
+            n = int(n.strip())
+        if n is not None and (type(n) is not int or not 1 <= n <= 2**53 - 1):
+            return "compact: keep_recent_tokens must be a positive integer; nothing was compacted"
     return None
 
 
@@ -746,6 +792,7 @@ class Agent:
         self._summary = ""                              # the reasoning summary part being streamed
         self._compacting = False
         self._summary_request: Any = None
+        self.last_compaction: dict[str, Any] | None = None   # outcome of the most recent compact_context() call
         self.request_ends: list[int] = []               # message counts of the last requests (Claude cache points)
         self.observer: Callable[[str, dict[str, Any]], Any] | None = None   # a display: model calls, tools, edits, logs
         self.pre_bash_hook: Callable[[str], str | None] | None = None
@@ -760,7 +807,7 @@ class Agent:
 
     @property
     def tools(self) -> list[dict[str, Any]]:
-        return tool_specs(self.user)
+        return tool_specs(self.user, _compaction.settings(self.cfg)["model_triggered"])
 
     # ---- files -------------------------------------------------------------------------------------------------- #
     def log(self, msg: str) -> None:
@@ -914,10 +961,27 @@ class Agent:
         except FileNotFoundError:
             raw = b"You are a coding agent.\n"
             p.write_bytes(raw)
-        # The prompt names the transcript by its real path, wherever this session lives, and an image in the words of
-        # the API whose format transcript.json is in.
+        # The prompt names the transcript by its real path, wherever this session lives, an image in the words of
+        # the API whose format transcript.json is in, and the tools this session actually has.
+        model_triggered = _compaction.settings(self.cfg)["model_triggered"]
+        tools = "Tool: bash"
+        if model_triggered:
+            tools = ("Tools: bash; compact (summarize older conversation into a checkpoint on your own initiative "
+                     "when the context has grown large; do not wait for the user to ask)")
         self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
-                       .replace("{image_part}", self.provider.image_part))
+                       .replace("{image_part}", self.provider.image_part)
+                       .replace("{tools}", tools))
+        if model_triggered:
+            # Sessions created before the {tools} placeholder still name the one tool literally.
+            self.prompt = self.prompt.replace("Tool: bash.", f"{tools}.")
+            # Put the proactive-compaction permission next to the paragraph that explains the editable transcript.
+            note = ("You may also compress the context proactively. Call the compact tool when older history is no "
+                    "longer needed: it summarizes the older messages into a checkpoint and keeps the most recent "
+                    "messages word for word. The user does not need to ask; you decide when the context has grown "
+                    "large enough. Do not call it every turn.")
+            marker = "you will see it on the next turn.\n"
+            if marker in self.prompt:
+                self.prompt = self.prompt.replace(marker, marker + "\n" + note + "\n", 1)
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
 
@@ -1390,22 +1454,30 @@ class Agent:
         self.journal(kind, **fields)
         self.observe(kind, **fields)
 
-    def compact_context(self, *, force: bool = False) -> bool:
+    def compact_context(self, *, force: bool = False, model_triggered: bool = False,
+                        keep_recent_tokens: int | None = None) -> bool:
         opts = _compaction.settings(self.cfg)
-        if not opts["enabled"]:
+        self.last_compaction = None
+        if not opts["enabled"] and not model_triggered:
+            self.last_compaction = {"ok": False, "error": "automatic compaction is disabled"}
             return False
         before = _compaction.context_tokens(self)
         limit = _compaction.threshold(self.cfg, opts)
-        if not force and (limit is None or before <= limit):
+        if not force and not model_triggered and (limit is None or before <= limit):
             return False
-        prepared = _compaction.prepare(self.items, opts["keep_recent_tokens"])
+        keep = opts["keep_recent_tokens"] if keep_recent_tokens is None else keep_recent_tokens
+        prepared = _compaction.prepare(self.items, keep)
         if prepared is None:
+            self.last_compaction = {"ok": False,
+                                    "error": "there is no older history that can be summarized safely "
+                                             "(the conversation is too short, or a tool call has no result yet)"}
             return False
+        reason = "model" if model_triggered else ("overflow" if force else "threshold")
         self._check_cancel()
         original, original_cfg = self.items, self.cfg
         last_context, context_est = self.meta["last_context_tokens"], self.context_est
         original_sha = self.transcript_sha
-        self.observe("compaction_start", tokens_before=before, reason="overflow" if force else "threshold")
+        self.observe("compaction_start", tokens_before=before, reason=reason)
         summary = ""
         try:
             self._compacting = True
@@ -1450,6 +1522,7 @@ class Agent:
         except (ModelError, _auth.NeedLogin, ValueError, OSError) as exc:
             # Keep the error out of model context; the person's original history remains authoritative.
             error = self.failure_text(exc) if isinstance(exc, ModelError) else str(exc)
+            self.last_compaction = {"ok": False, "error": error}
             self.compaction_event("compaction_failed", error=error)
             return False
         finally:
@@ -1461,12 +1534,16 @@ class Agent:
         replacement = [self.provider.user([{"type": "input_text", "text":
                                            _compaction.PREFIX + summary + _compaction.SUFFIX}]), *prepared["kept"]]
         if not summary or _compaction.estimate(replacement) >= _compaction.estimate(original):
-            self.compaction_event("compaction_failed", error="the summary would not reduce the context")
+            error = "the summary would not reduce the context"
+            self.last_compaction = {"ok": False, "error": error}
+            self.compaction_event("compaction_failed", error=error)
             return False
         # A concurrent transcript edit must win over the summary of the old version.
         self.load_transcript_if_edited()
         if self.transcript_sha != original_sha:
-            self.compaction_event("compaction_failed", error="the transcript changed while summarizing; kept the edit")
+            error = "the transcript changed while summarizing; kept the edit"
+            self.last_compaction = {"ok": False, "error": error}
+            self.compaction_event("compaction_failed", error=error)
             return False
         archive = self.out_dir / f"compaction-{self.meta['turn']:04d}-{uuid.uuid4().hex[:8]}.json"
         write_json(archive, {"items": original})
@@ -1478,10 +1555,31 @@ class Agent:
         self.edited_pending = True
         self.save_transcript()
         self.save_meta()
+        self.last_compaction = {"ok": True, "tokens_before": before, "tokens_after": self.context_est,
+                                "old_items": len(original), "new_items": len(replacement),
+                                "archive": str(archive)}
         self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
                               old_items=len(original), new_items=len(replacement), archive=str(archive),
-                              reason="overflow" if force else "threshold")
+                              reason=reason)
         return True
+
+    def replace_tool_result(self, call_id: Any, result: str) -> bool:
+        """Update one tool result in place after a late outcome. False when compaction already removed it."""
+        for item in self.items:
+            if item.get("type") == "function_call_output" and item.get("call_id") == call_id:
+                item["output"] = result
+                return True
+            if item.get("role") == "tool" and item.get("tool_call_id") == call_id:
+                item["content"] = result
+                return True
+            content = item.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if (isinstance(block, dict) and block.get("type") == "tool_result"
+                            and block.get("tool_use_id") == call_id):
+                        block["content"] = result
+                        return True
+        return False
 
     # ---- tools ------------------------------------------------------------------------------------------------------ #
     def out_path(self, k: int) -> Path:
@@ -1813,6 +1911,8 @@ class Agent:
                 self.journal("assistant", text=reply)
             if resp.get("input_transformations"):        # Anthropic: thinking blocks the API dropped (e.g. after edits)
                 self.journal("input_transformations", entries=resp["input_transformations"])
+            compact_request: tuple[Any, dict[str, Any]] | None = None
+            model_compaction = _compaction.settings(self.cfg)["model_triggered"]
             for k, call in enumerate(calls, 1):
                 self._check_cancel()
                 name = call.get("name")
@@ -1829,7 +1929,16 @@ class Agent:
                              output=str(self.out_path(k)) if name == "bash" and result is None else None)
                 if result is None:
                     try:
-                        if name == "bash":
+                        if name == "compact" and model_compaction:
+                            # Run after this batch: a summary now would cut the calls and results still being added.
+                            if compact_request is None:
+                                compact_request = (call.get("call_id"), args)
+                                result = ("[harness] compaction requested; it runs after this batch of tool calls. "
+                                          "The next request continues from the summary.")
+                            else:
+                                result = ("[harness] another compact call in this batch already requested compaction; "
+                                          "this call did nothing.")
+                        elif name == "bash":
                             result = self.tool_bash(args, k)
                         else:
                             result = f"unknown tool {name}"
@@ -1840,6 +1949,22 @@ class Agent:
                         self.journal("tool_error", tool=name, error=result[:3000])
                 self.items.append(self.provider.tool_result(call.get("call_id"), result))
                 self.observe("tool_end", name=name, args=args, result=result)
+            if compact_request is not None:
+                call_id, cargs = compact_request
+                keep = cargs.get("keep_recent_tokens")
+                if isinstance(keep, str) and keep.strip().isdigit():
+                    keep = int(keep.strip())
+                ok = self.compact_context(force=True, model_triggered=True,
+                                          keep_recent_tokens=keep if isinstance(keep, int) else None)
+                outcome = self.last_compaction or {}
+                if ok:
+                    result = (f"[harness] context compacted: {outcome['tokens_before']:,} -> "
+                              f"{outcome['tokens_after']:,} estimated tokens; the summary now leads the transcript.")
+                else:
+                    result = (f"[harness] compaction did not run: {outcome.get('error') or 'no removable history'}; "
+                              "the transcript is unchanged.")
+                if not self.replace_tool_result(call_id, result):
+                    self.append_note(result)
             self.load_transcript_if_edited(when="mid-turn")   # edited through bash during this turn: keep the edit
             self.flush_notes()                                 # so transcript.json is exactly what the next call sends
             if self.cfg.get("status_line", True):

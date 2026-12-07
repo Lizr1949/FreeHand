@@ -1222,6 +1222,7 @@
         const current = scope === "current";
         const saved = current ? view.state.compaction || {} : defaults;
         let enabled = Boolean(saved.enabled);
+        let modelTriggered = Boolean(saved.model_triggered);
         const threshold = textBox(saved.threshold_tokens ?? "", "number", tr("Auto", "自动"));
         const reserve = textBox(saved.reserve_tokens ?? 16384, "number");
         const recent = textBox(saved.keep_recent_tokens ?? 20000, "number");
@@ -1233,22 +1234,29 @@
         const overrides = field(tr("Per-model overrides (JSON)", "按模型覆盖（JSON）"),
           saved.model_overrides ? JSON.stringify(saved.model_overrides, null, 2) : "", "textarea");
         overrides.input.placeholder = '{ "model-name": { "threshold_tokens": 150000 } }';
-        const tuning = el("div", "settings-block");
-        tuning.append(el("h3", "", tr("When to summarize", "何时压缩")),
+        const auto = el("div", "settings-block");
+        auto.append(el("h3", "", tr("Automatic threshold", "自动阈值")),
           card(tr("Start at", "触发阈值"), tr("Tokens in context. Empty: the window, less the headroom",
             "上下文中的 tokens。留空：窗口减去预留空间"), unit(threshold, "tokens")),
           card(tr("Headroom", "预留空间"), tr("Kept free for the model's reply", "为模型回复预留"),
             unit(reserve, "tokens")),
-          card(tr("Keep recent", "保留最近"), tr("The newest messages, kept word for word", "最新消息原样保留"),
-            unit(recent, "tokens")),
           disclosure(tr("Per-model overrides", "按模型覆盖"), overrides.wrap));
-        tuning.hidden = !enabled;
+        const retained = el("div", "settings-block");
+        retained.append(el("h3", "", tr("Recent messages", "最近消息")),
+          card(tr("Keep recent", "保留最近"), tr("The newest messages, kept word for word", "最新消息原样保留"),
+            unit(recent, "tokens")));
+        const visibility = () => {
+          auto.hidden = !enabled;
+          retained.hidden = !enabled && !modelTriggered;
+        };
+        visibility();
         const target = select([["defaults", tr("New conversations", "新会话")],
           ...(sid ? [["current", tr("This conversation and new ones", "当前会话及新会话")]] : [])], scope,
         (v) => { scope = v; draw(); });
         target.setAttribute("aria-label", tr("Apply to", "应用于"));
         const save = button(tr("Save", "保存"), async () => {
-          const next = { enabled, threshold_tokens: threshold.value.trim() ? Number(threshold.value) : null,
+          const next = { enabled, model_triggered: modelTriggered,
+            threshold_tokens: threshold.value.trim() ? Number(threshold.value) : null,
             reserve_tokens: Number(reserve.value), keep_recent_tokens: Number(recent.value) };
           if (overrides.input.value.trim()) next.model_overrides = JSON.parse(overrides.input.value);
           if (current) {
@@ -1266,10 +1274,17 @@
           card(tr("Summarize automatically", "自动压缩"), tr("Off: the model manages its own context. On: older "
             + "messages are summarized once the context fills up, and the original is archived.", "关闭：模型自主管理"
             + "上下文。开启：上下文将满时总结较早消息，并归档原文。"), toggle(enabled, (on) => {
-            enabled = on; tuning.hidden = !on;
+            enabled = on; visibility();
           }, tr("Summarize automatically", "自动压缩"))),
+          card(tr("Let the model compact", "允许模型自主压缩"),
+            tr("The model gets a compact tool and decides when to summarize older context. Works even when automatic "
+              + "compaction is off.", "模型会获得 compact 工具，自行决定何时总结较早的上下文。即使关闭自动压缩也生效。"),
+            toggle(modelTriggered, (on) => {
+              modelTriggered = on; visibility();
+            }, tr("Let the model compact", "允许模型自主压缩"))),
           ...(sid ? [card(tr("Apply to", "应用于"), "", target)] : []),
-          tuning,
+          auto,
+          retained,
           actions("", save),
           text(tr("A summary loses detail and costs tokens of its own. A start above the window, less the headroom, "
             + "is capped there.", "摘要会丢失细节，并产生额外用量。超过“窗口减预留”的阈值会被截到该值。")));

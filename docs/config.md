@@ -271,11 +271,30 @@ object to `~/.freehand/config.json` for new sessions:
 
 | Key inside `compaction` | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | opt into automatic summaries; `false` preserves model-managed context |
+| `enabled` | `false` | opt into automatic threshold summaries; `false` preserves model-managed context |
+| `model_triggered` | `false` | expose a `compact` tool so the model decides when to summarize; works even when `enabled` is `false` |
 | `threshold_tokens` | `null` | fixed absolute token threshold; `null` uses the model window minus reserve |
 | `reserve_tokens` | `16384` | headroom below the model's context window, not the summary's output length |
 | `keep_recent_tokens` | `20000` | recent tokens kept verbatim, rounded to safe message boundaries |
 | `model_overrides` | `{}` | token-budget overrides keyed by exact `provider/model` |
+
+Set `model_triggered` to `true` to let the model compact on its own. Freehand then adds a `compact` tool to the
+session; the model calls it when it judges that the context has grown large, independent of `enabled` and
+`threshold_tokens`. The same summarizer, archive and failure behavior apply, and the model sees whether the summary
+ran. With `enabled: false` this is the only trigger; with `enabled: true` the threshold remains a safety net for a
+model that forgets to compact. A model-triggered call runs after the current batch of tool calls, so a call and its
+result are never split; the model may pass `keep_recent_tokens` for that call. This changes the session's tool list,
+so `prompt.md` names both tools when it is enabled.
+
+```json
+{
+  "compaction": {
+    "enabled": false,
+    "model_triggered": true,
+    "keep_recent_tokens": 20000
+  }
+}
+```
 
 When a context window is known, the effective threshold is the smaller of `threshold_tokens` and
 `context_window - reserve_tokens`. Without a known window, set an explicit threshold. The check runs before

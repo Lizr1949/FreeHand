@@ -143,10 +143,12 @@ For weaker models these presets are a crutch; for frontier models they become a 
 | What stays in context (memory) | automatic compaction at a fixed threshold | the model manages its own context at runtime |
 
 Automatic compaction is still available as an option and is off by default. If you prefer it, turn it on in
-**Settings → Context** or in `config.json`; see [docs/config.md](docs/config.md#optional-context-compaction).
+**Settings → Context** or in `config.json`; see [docs/config.md](docs/config.md#optional-context-compaction). The
+same page can instead give the model a `compact` tool, so it calls the summarizer on its own initiative
+(`"model_triggered": true`).
 Its implementation is adapted from [pi](https://github.com/badlogic/pi-mono).
 
-Before the task begins the model sees about 0.35K tokens and one tool. After every turn it also sees its own meter:
+Before the task begins the model sees about 0.35K tokens and one tool (two with model-triggered compaction). After every turn it also sees its own meter:
 context size, tokens (with the cached share), cost and elapsed time.
 
 The model-facing side stays this small on purpose. The human-facing side is complete: the desktop app (beta), a

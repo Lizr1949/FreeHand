@@ -92,6 +92,7 @@ def test_disabled_keeps_existing_behavior(tmp_path):
 
 def test_defaults_and_thresholds():
     assert c.settings({})["enabled"] is False
+    assert c.settings({})["model_triggered"] is False
     cfg = {"context_window": 200000, "compaction": {"enabled": True}}
     assert c.threshold(cfg, c.settings(cfg)) == 183616
     cfg["compaction"].update(threshold_tokens=100000, model_overrides={
@@ -108,7 +109,8 @@ def test_defaults_and_thresholds():
                                   {"keep_recent_tokens": -1}, {"reserve_tokens": True},
                                   {"threshold_tokens": 1.5}, {"threshold_tokens": 2**53},
                                   {"model_overrides": []}, {"model_overrides": {"bad": {}}},
-                                  {"model_overrides": {"p/m": {"enabled": False}}}, {"typo": 1}])
+                                  {"model_overrides": {"p/m": {"enabled": False}}}, {"typo": 1},
+                                  {"model_triggered": "yes"}, {"model_triggered": 1}])
 def test_invalid_settings(value):
     with pytest.raises(ValueError):
         c.validate(value)
@@ -370,3 +372,150 @@ def test_headless_events_and_main_request_baseline_follow_compaction(tmp_path):
         assert "checkpoint" not in str([e for e in events if e["type"] in ("text", "reasoning")])
     finally:
         server.close()
+
+
+def test_model_triggered_compacts_after_the_tool_batch(tmp_path):
+    """The model may call compact itself even when automatic threshold compaction is off."""
+    srv = FakeResponses([[call("compact", 1, reason="the task history is large")],
+                         [say("checkpoint")], [say("finished")]])
+    try:
+        a, _ = agent(tmp_path, srv.url, compaction={"enabled": False, "model_triggered": True,
+                                                     "keep_recent_tokens": 200})
+        events = []
+        a.observer = lambda kind, data: events.append((kind, data))
+        assert [t["name"] for t in a.tools] == ["bash", "compact"]
+        assert a.run_turn(interactive=True) == ("replied", "finished")
+        assert len(srv.requests) == 3
+        assert [t.get("name") for t in srv.requests[0]["tools"]] == ["bash", "compact"]
+        assert not srv.requests[1].get("tools")          # the summarizer has no tools
+        assert "old user request" in str(srv.requests[1]["input"])
+        assert any(i.get("type") == "function_call" and "the task history is large" in i.get("arguments", "")
+                   for i in a.items)                     # the compact call stays in the retained suffix
+        assert c.text(a.items[0]["content"]).startswith(c.PREFIX)
+        assert "checkpoint" in c.text(a.items[0]["content"])
+        assert any(k == "compaction" for k, _ in events)
+        assert next(d for k, d in events if k == "compaction")["reason"] == "model"
+        # The call and its result remain a valid pair after the rewrite.
+        calls = [i["call_id"] for i in a.items if i.get("type") == "function_call"]
+        outs = [i["call_id"] for i in a.items if i.get("type") == "function_call_output"]
+        assert set(calls) == set(outs)
+    finally:
+        srv.close()
+
+
+def test_model_triggered_tool_is_opt_in(tmp_path):
+    a, _ = agent(tmp_path, compaction={"enabled": False})
+    assert [t["name"] for t in a.tools] == ["bash"]
+    a.cfg["compaction"] = {**a.cfg["compaction"], "model_triggered": True}
+    assert [t["name"] for t in a.tools] == ["bash", "compact"]
+
+
+def test_model_triggered_failure_keeps_history_and_tells_the_model(tmp_path):
+    srv = FakeResponses([[call("compact", 1, reason="history is long")],
+                         [call("bash", 9, command="false")], [say("finished")]])
+    try:
+        a, _ = agent(tmp_path, srv.url, compaction={"enabled": False, "model_triggered": True,
+                                                     "keep_recent_tokens": 200})
+        original = copy.deepcopy(a.items)
+        assert a.run_turn(interactive=True) == ("replied", "finished")
+        assert len(srv.requests) == 3
+        assert a.items[:len(original)] == original
+        failure = next(i["output"] for i in a.items if i.get("type") == "function_call_output")
+        assert "compaction did not run" in failure
+        assert "compaction did not run" in str(srv.requests[2]["input"])
+        assert not list(a.out_dir.glob("compaction-*.json"))
+    finally:
+        srv.close()
+
+
+def test_compact_arguments_are_validated(tmp_path):
+    a, mod = agent(tmp_path)
+    assert mod.invalid_arguments("compact", {})                       # reason is required
+    assert mod.invalid_arguments("compact", {"reason": "  "})
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_tokens": 0})
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_tokens": "0"})
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_tokens": -5})
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_tokens": 1.5})
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_tokens": 1000}) is None
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_tokens": "1000"}) is None
+
+
+def test_replace_tool_result_handles_each_provider_shape(tmp_path):
+    a, _ = agent(tmp_path)
+    shapes = [
+        ({"type": "function_call_output", "call_id": "c", "output": "old"}, None),
+        ({"role": "tool", "tool_call_id": "c", "content": "old"}, None),
+        ({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c", "content": "old"}]}, 0),
+    ]
+    for item, block in shapes:
+        a.items = [item]
+        assert a.replace_tool_result("c", "new")
+        got = item["content"][block]["content"] if block is not None else (
+            item["output"] if "output" in item else item["content"])
+        assert got == "new"
+
+
+def test_model_triggered_prompt_names_the_tool(tmp_path):
+    a, _ = agent(tmp_path, compaction={"enabled": False, "model_triggered": True})
+    a.load_prompt()
+    assert "Tools: bash; compact (" in a.prompt
+    assert "do not wait for the user to ask" in a.prompt
+    assert "You may also compress the context proactively." in a.prompt
+    start = a.prompt.index("Your editable context is stored in")
+    note = a.prompt.index("You may also compress the context proactively.")
+    after = a.prompt.index("After each turn ")
+    assert start < note < after
+    a.cfg["compaction"] = {**a.cfg["compaction"], "model_triggered": False}
+    a.load_prompt()
+    assert "compact" not in a.prompt and "Tool: bash." in a.prompt
+    assert "You may also compress the context proactively." not in a.prompt
+
+
+@pytest.mark.parametrize("provider", [providers.CHAT, providers.ANTHROPIC])
+def test_model_triggered_compacts_with_each_provider(tmp_path, provider):
+    if provider == providers.CHAT:
+        srv = FakeChat([{"content": "", "tool_calls": [("compact", {"reason": "history is long"})]},
+                        {"content": "checkpoint"}, {"content": "finished"}])
+    else:
+        srv = FakeAnthropic([[{"type": "tool_use", "id": "toolu_compact_1", "name": "compact",
+                               "input": {"reason": "history is long"}}],
+                             [anthropic_text("checkpoint")], [anthropic_text("finished")]])
+    try:
+        a, _ = agent(tmp_path, srv.url, provider, compaction={"enabled": False, "model_triggered": True,
+                                                             "keep_recent_tokens": 200})
+        assert a.run_turn(interactive=True) == ("replied", "finished")
+        assert len(srv.requests) == 3
+        assert "compact" in json.dumps(srv.requests[0].get("tools"))
+        assert not srv.requests[1].get("tools")
+        assert "checkpoint" in c.text(a.items[0]["content"])
+        assert a.provider.open_calls(a.items) == []
+    finally:
+        srv.close()
+
+
+def test_compact_is_unknown_when_model_triggered_is_off(tmp_path):
+    srv = FakeResponses([[call("compact", 1, reason="not offered")], [say("finished")]])
+    try:
+        a, _ = agent(tmp_path, srv.url, compaction={"enabled": False})
+        assert a.run_turn(interactive=True) == ("replied", "finished")
+        assert len(srv.requests) == 2                       # a normal retry, not a summary request
+        output = next(i["output"] for i in a.items if i.get("type") == "function_call_output")
+        assert output == "unknown tool compact"
+        assert not list(a.out_dir.glob("compaction-*.json"))
+    finally:
+        srv.close()
+
+
+def test_model_triggered_upgrades_an_old_prompt(tmp_path):
+    """Sessions created before the {tools} placeholder still get the compact tool named."""
+    a, _ = agent(tmp_path, compaction={"enabled": False, "model_triggered": True})
+    (a.h / "prompt.md").write_text(
+        "You are a test agent.\nTool: bash.\n\nYour editable context is stored in {transcript_path}. You can edit "
+        "it; you will see it on the next turn.\n\nAfter each turn, the framework appends a status line.\n")
+    a.load_prompt()
+    assert "Tools: bash; compact (" in a.prompt
+    assert "You may also compress the context proactively." in a.prompt
+    (a.h / "prompt.md").write_text("You are a test agent.\nTool: bash.\n")
+    a.cfg["compaction"] = {**a.cfg["compaction"], "model_triggered": False}
+    a.load_prompt()
+    assert a.prompt.count("Tool: bash.") == 1 and "compact" not in a.prompt

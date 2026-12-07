@@ -1125,8 +1125,8 @@ class Controller:
         cfg.update(changes)
         session._atomic_write_json(self.dir / "config.json", cfg)
         self.agent.cfg.update(changes)
-        if key == "progress_updates":
-            self.agent.load_prompt()
+        if key in ("progress_updates", "compaction"):
+            self.agent.load_prompt()   # both change text appended to or substituted in the system prompt
         self.mine()                                  # a switch of API is journaled
         if key in ("model", "reasoning_effort"):
             session.save_session_setting(self.agent.cfg, key, value)
