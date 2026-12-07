@@ -93,6 +93,7 @@ def test_disabled_keeps_existing_behavior(tmp_path):
 def test_defaults_and_thresholds():
     assert c.settings({})["enabled"] is False
     assert c.settings({})["model_triggered"] is False
+    assert c.settings({})["summary_tokens"] == 2000
     cfg = {"context_window": 200000, "compaction": {"enabled": True}}
     assert c.threshold(cfg, c.settings(cfg)) == 183616
     cfg["compaction"].update(threshold_tokens=100000, model_overrides={
@@ -110,7 +111,8 @@ def test_defaults_and_thresholds():
                                   {"threshold_tokens": 1.5}, {"threshold_tokens": 2**53},
                                   {"model_overrides": []}, {"model_overrides": {"bad": {}}},
                                   {"model_overrides": {"p/m": {"enabled": False}}}, {"typo": 1},
-                                  {"model_triggered": "yes"}, {"model_triggered": 1}])
+                                  {"model_triggered": "yes"}, {"model_triggered": 1},
+                                  {"summary_tokens": 0}, {"summary_tokens": -1}, {"summary_tokens": 1.5}])
 def test_invalid_settings(value):
     with pytest.raises(ValueError):
         c.validate(value)
@@ -376,7 +378,7 @@ def test_headless_events_and_main_request_baseline_follow_compaction(tmp_path):
 
 def test_model_triggered_compacts_after_the_tool_batch(tmp_path):
     """The model may call compact itself even when automatic threshold compaction is off."""
-    srv = FakeResponses([[call("compact", 1, reason="the task history is large")],
+    srv = FakeResponses([[call("compact", 1, reason="the task history is large", summary_tokens=512)],
                          [say("checkpoint")], [say("finished")]])
     try:
         a, _ = agent(tmp_path, srv.url, compaction={"enabled": False, "model_triggered": True,
@@ -389,6 +391,7 @@ def test_model_triggered_compacts_after_the_tool_batch(tmp_path):
         assert [t.get("name") for t in srv.requests[0]["tools"]] == ["bash", "compact"]
         assert not srv.requests[1].get("tools")          # the summarizer has no tools
         assert "old user request" in str(srv.requests[1]["input"])
+        assert "Aim for roughly 512 tokens" in str(srv.requests[1]["input"])
         assert any(i.get("type") == "function_call" and "the task history is large" in i.get("arguments", "")
                    for i in a.items)                     # the compact call stays in the retained suffix
         assert c.text(a.items[0]["content"]).startswith(c.PREFIX)
@@ -438,6 +441,12 @@ def test_compact_arguments_are_validated(tmp_path):
     assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_tokens": 1.5})
     assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_tokens": 1000}) is None
     assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_tokens": "1000"}) is None
+    assert mod.invalid_arguments("compact", {"reason": "x", "summary_tokens": 0})
+    assert mod.invalid_arguments("compact", {"reason": "x", "summary_tokens": "0"})
+    assert mod.invalid_arguments("compact", {"reason": "x", "summary_tokens": -5})
+    assert mod.invalid_arguments("compact", {"reason": "x", "summary_tokens": 1.5})
+    assert mod.invalid_arguments("compact", {"reason": "x", "summary_tokens": 1000}) is None
+    assert mod.invalid_arguments("compact", {"reason": "x", "summary_tokens": "1000"}) is None
 
 
 def test_replace_tool_result_handles_each_provider_shape(tmp_path):
@@ -519,3 +528,11 @@ def test_model_triggered_upgrades_an_old_prompt(tmp_path):
     a.cfg["compaction"] = {**a.cfg["compaction"], "model_triggered": False}
     a.load_prompt()
     assert a.prompt.count("Tool: bash.") == 1 and "compact" not in a.prompt
+
+
+def test_summary_tokens_is_a_soft_target():
+    items = [user("hello")]
+    with_target = c.prompt(items, providers.get("openai-responses"), target_tokens=512)
+    without = c.prompt(items, providers.get("openai-responses"))
+    assert "Aim for roughly 512 tokens" in with_target
+    assert "Aim for roughly" not in without

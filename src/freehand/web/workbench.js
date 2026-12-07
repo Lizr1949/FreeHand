@@ -1226,11 +1226,13 @@
         const threshold = textBox(saved.threshold_tokens ?? "", "number", tr("Auto", "自动"));
         const reserve = textBox(saved.reserve_tokens ?? 16384, "number");
         const recent = textBox(saved.keep_recent_tokens ?? 20000, "number");
-        threshold.min = "1";
+        const summary = textBox(saved.summary_tokens ?? 2000, "number");
+        threshold.min = summary.min = "1";
         reserve.min = recent.min = "0";
         threshold.setAttribute("aria-label", tr("Start at (tokens)", "触发阈值（tokens）"));
         reserve.setAttribute("aria-label", tr("Headroom (tokens)", "预留空间（tokens）"));
         recent.setAttribute("aria-label", tr("Keep recent (tokens)", "保留最近（tokens）"));
+        summary.setAttribute("aria-label", tr("Summary target (tokens)", "摘要目标（tokens）"));
         const overrides = field(tr("Per-model overrides (JSON)", "按模型覆盖（JSON）"),
           saved.model_overrides ? JSON.stringify(saved.model_overrides, null, 2) : "", "textarea");
         overrides.input.placeholder = '{ "model-name": { "threshold_tokens": 150000 } }';
@@ -1244,7 +1246,9 @@
         const retained = el("div", "settings-block");
         retained.append(el("h3", "", tr("Recent messages", "最近消息")),
           card(tr("Keep recent", "保留最近"), tr("The newest messages, kept word for word", "最新消息原样保留"),
-            unit(recent, "tokens")));
+            unit(recent, "tokens")),
+          card(tr("Summary target", "摘要目标"), tr("A soft target for the summary's length; the model's output "
+            + "limit remains the hard cap.", "摘要长度的软目标；模型输出上限仍是硬限制。"), unit(summary, "tokens")));
         const visibility = () => {
           auto.hidden = !enabled;
           retained.hidden = !enabled && !modelTriggered;
@@ -1257,7 +1261,8 @@
         const save = button(tr("Save", "保存"), async () => {
           const next = { enabled, model_triggered: modelTriggered,
             threshold_tokens: threshold.value.trim() ? Number(threshold.value) : null,
-            reserve_tokens: Number(reserve.value), keep_recent_tokens: Number(recent.value) };
+            reserve_tokens: Number(reserve.value), keep_recent_tokens: Number(recent.value),
+            summary_tokens: summary.value.trim() ? Number(summary.value) : null };
           if (overrides.input.value.trim()) next.model_overrides = JSON.parse(overrides.input.value);
           if (current) {
             const result = await api(`/api/sessions/${sid}/config`, { key: "compaction", value: next });

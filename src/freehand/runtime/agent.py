@@ -346,8 +346,14 @@ def _compact_spec() -> dict[str, Any]:
                 "keep_recent_tokens": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": ("Optional: how many tokens of the newest conversation to keep word for word; "
-                                    "omit for the session default."),
+                    "description": ("Choose this yourself: how many tokens of the newest conversation to keep word "
+                                    "for word. Omit only if you want the session default."),
+                },
+                "summary_tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": ("Optional: a soft target for how many tokens the summary should use. The hard "
+                                    "cap is the session's max_output_tokens. Omit for the session default."),
                 },
             },
             "required": ["reason"],
@@ -422,11 +428,12 @@ def invalid_arguments(name: str | None, args: Any) -> str | None:
     if name == "compact":
         if not str(args.get("reason") or "").strip():
             return "compact: reason must be a non-empty string; nothing was compacted"
-        n = args.get("keep_recent_tokens")
-        if isinstance(n, str) and n.strip().isdigit():
-            n = int(n.strip())
-        if n is not None and (type(n) is not int or not 1 <= n <= 2**53 - 1):
-            return "compact: keep_recent_tokens must be a positive integer; nothing was compacted"
+        for key in ("keep_recent_tokens", "summary_tokens"):
+            n = args.get(key)
+            if isinstance(n, str) and n.strip().isdigit():
+                n = int(n.strip())
+            if n is not None and (type(n) is not int or not 1 <= n <= 2**53 - 1):
+                return f"compact: {key} must be a positive integer; nothing was compacted"
     return None
 
 
@@ -978,7 +985,8 @@ class Agent:
             note = ("You may also compress the context proactively. Call the compact tool when older history is no "
                     "longer needed: it summarizes the older messages into a checkpoint and keeps the most recent "
                     "messages word for word. The user does not need to ask; you decide when the context has grown "
-                    "large enough. Do not call it every turn.")
+                    "large enough, how much recent context to keep, and how long the summary should be. Do not call "
+                    "it every turn.")
             marker = "you will see it on the next turn.\n"
             if marker in self.prompt:
                 self.prompt = self.prompt.replace(marker, marker + "\n" + note + "\n", 1)
@@ -1455,7 +1463,8 @@ class Agent:
         self.observe(kind, **fields)
 
     def compact_context(self, *, force: bool = False, model_triggered: bool = False,
-                        keep_recent_tokens: int | None = None) -> bool:
+                        keep_recent_tokens: int | None = None,
+                        summary_tokens: int | None = None) -> bool:
         opts = _compaction.settings(self.cfg)
         self.last_compaction = None
         if not opts["enabled"] and not model_triggered:
@@ -1466,6 +1475,7 @@ class Agent:
         if not force and not model_triggered and (limit is None or before <= limit):
             return False
         keep = opts["keep_recent_tokens"] if keep_recent_tokens is None else keep_recent_tokens
+        summary_target = opts["summary_tokens"] if summary_tokens is None else summary_tokens
         prepared = _compaction.prepare(self.items, keep)
         if prepared is None:
             self.last_compaction = {"ok": False,
@@ -1489,7 +1499,10 @@ class Agent:
             for messages, previous, split in tasks:
                 if not messages and not previous:
                     continue
-                content = _compaction.prompt(messages, self.provider, previous, split)
+                target = None if split else summary_target
+                if target is not None:
+                    target = min(int(target), int(original_cfg.get("max_output_tokens") or 16384))
+                content = _compaction.prompt(messages, self.provider, previous, split, target_tokens=target)
                 request.items = [self.provider.user([{"type": "input_text", "text": content}])]
                 cap = int(original_cfg.get("max_output_tokens") or 16384)
                 window = original_cfg.get("context_window")
@@ -1954,8 +1967,12 @@ class Agent:
                 keep = cargs.get("keep_recent_tokens")
                 if isinstance(keep, str) and keep.strip().isdigit():
                     keep = int(keep.strip())
+                summary = cargs.get("summary_tokens")
+                if isinstance(summary, str) and summary.strip().isdigit():
+                    summary = int(summary.strip())
                 ok = self.compact_context(force=True, model_triggered=True,
-                                          keep_recent_tokens=keep if isinstance(keep, int) else None)
+                                          keep_recent_tokens=keep if isinstance(keep, int) else None,
+                                          summary_tokens=summary if isinstance(summary, int) else None)
                 outcome = self.last_compaction or {}
                 if ok:
                     result = (f"[harness] context compacted: {outcome['tokens_before']:,} -> "

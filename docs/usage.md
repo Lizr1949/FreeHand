@@ -376,7 +376,9 @@ By default, the model decides what to keep by editing its own transcript. To ena
 open **Settings → Context** in the browser or desktop app: turn on **Summarize automatically**, set where it
 starts (a token threshold), and choose how much recent context to keep. To let the model instead call the summarizer
 itself, turn on **Let the model compact**; it then gets a `compact` tool and decides when older context should be
-summarized, even when automatic threshold compaction is off. Save for new conversations, or for the current conversation and
+summarized, even when automatic threshold compaction is off. The model can also choose how much recent context to
+keep and a soft summary-length target per call; **Keep recent** and **Summary target** set the fallbacks used when it
+does not. Save for new conversations, or for the current conversation and
 new defaults. A running turn finishes before the setting changes. Turning it off restores model-managed behavior
 for future requests; existing summaries remain. See [configuration](config.md#optional-context-compaction) for
 JSON settings, per-model overrides, archives, token estimates and the information that summaries may lose.
