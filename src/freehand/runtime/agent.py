@@ -330,10 +330,13 @@ def _compact_spec() -> dict[str, Any]:
         "name": "compact",
         "description": (
             "Summarize older conversation history into a compact checkpoint and keep the most recent messages word "
-            "for word. Call this on your own initiative when the context has grown large and earlier details are no "
-            "longer needed. The harness runs the summarizer after the current batch of tool calls, then the next "
-            "request continues from the summary. Recent tool calls and results are never split. Call it only when "
-            "the older history is large enough to be worth summarizing; do not call it every turn."
+            "for word. Call this on your own initiative at a natural boundary: a milestone or subtask is finished, a "
+            "report or patch has landed, or bulky raw output is no longer needed. Compacting at a boundary is cheap "
+            "and safe; waiting until the window looks full is not required. Judge the size by the percentage in the "
+            "status line (context X / window, Y% full), not by the cumulative 'billed in' counter, which counts every "
+            "request and is mostly cache hits. Below roughly half the window you rarely need this. The harness runs "
+            "the summarizer after the current batch of tool calls, then the next request continues from the summary. "
+            "Recent tool calls and results are never split. Do not call it every turn."
         ),
         "parameters": {
             "type": "object",
@@ -974,7 +977,8 @@ class Agent:
         tools = "Tool: bash"
         if model_triggered:
             tools = ("Tools: bash; compact (summarize older conversation into a checkpoint on your own initiative "
-                     "when the context has grown large; do not wait for the user to ask)")
+                     "at a natural milestone boundary, or when the context has grown large; do not wait for the "
+                     "user to ask)")
         self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
                        .replace("{image_part}", self.provider.image_part)
                        .replace("{tools}", tools))
@@ -985,8 +989,10 @@ class Agent:
             note = ("You may also compress the context proactively. Call the compact tool when older history is no "
                     "longer needed: it summarizes the older messages into a checkpoint and keeps the most recent "
                     "messages word for word. The user does not need to ask; you decide when the context has grown "
-                    "large enough, how much recent context to keep, and how long the summary should be. Do not call "
-                    "it every turn.")
+                    "large enough, how much recent context to keep, and how long the summary should be. Prefer a "
+                    "natural boundary, such as the end of a milestone. Judge the size by the 'Y% full' figure in the "
+                    "status line; 'billed in' is the cumulative count over all requests, not the context. Do not "
+                    "call it every turn.")
             marker = "you will see it on the next turn.\n"
             if marker in self.prompt:
                 self.prompt = self.prompt.replace(marker, marker + "\n" + note + "\n", 1)
