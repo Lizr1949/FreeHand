@@ -2324,6 +2324,10 @@ class Interactive:
         grid.add_row("Extras", f"{servers} MCP server{'s' * (servers != 1)} (/mcp) · "
                                f"{skills} skill{'s' * (skills != 1)} (/skills)")
         grid.add_row("Session", short_path(self.dir))
+        out_tokens, model_s = int(m.get("output_tokens") or 0), float(m.get("model_latency_s") or 0)
+        speed = (f"{out_tokens / model_s:.1f} tok/s · {out_tokens:,} out over {model_s:,.1f}s of model time"
+                 if out_tokens and model_s else "— (no model call yet)")
+        grid.add_row("Speed", speed)
         self.renderer.info(grid)
 
     def command(self, text: str) -> str | None:
