@@ -1708,7 +1708,13 @@ class Agent:
         m = self.meta
         cost = f" | ${m['cost_usd']:.2f}" if m.get("cost_known", True) else ""
         window = f" / {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-        return (f"[harness] turn {m['turn']} | context {m['last_context_tokens']:,}{window} tokens | total in {m['input_tokens']:,} "
+        used = int(m["last_context_tokens"])
+        pct = ""
+        if self.cfg.get("context_window"):
+            pct = f" ({used / int(self.cfg['context_window']) * 100:.1f}% full)"
+        # "billed in" is the sum over every request so far, mostly cache hits: it is not the context size, and
+        # naming it "total in" next to "context" invited exactly that misreading.
+        return (f"[harness] turn {m['turn']} | context {used:,}{window} tokens{pct} | billed in {m['input_tokens']:,} "
                 f"(cached {m['cached_tokens']:,}) out {m['output_tokens']:,}{cost} | "
                 f"{(now() - m['t0']) / 60:.1f} min elapsed")
 

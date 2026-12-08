@@ -115,6 +115,13 @@ NOT_VERBS = {"anything", "billing", "ceiling", "evening", "everything", "morning
              "spring", "string", "thing", "things"}
 
 
+def tool_result_failed(name: str, result: str) -> bool:
+    """Whether a non-bash tool's result reports a failure. The harness and the tools prefix their own errors with
+    the tool's name ("compact: ..."), so a plain informational line such as the one a queued compaction returns is
+    not a failure."""
+    return result.startswith(f"{name}:") or " compaction did not run" in result
+
+
 def compaction_note(data: dict[str, Any]) -> str:
     if data.get("error"):
         return "Context compaction skipped: " + str(data["error"])
@@ -1014,7 +1021,7 @@ class Renderer:
             self.output_lines(body, "" if self.live or ok else status)
             self.last_output = (head, result)
         else:
-            self.result(name, args, False, result.splitlines()[:3])
+            self.result(name, args, not tool_result_failed(name, result), result.splitlines()[:3])
 
     def end_group(self) -> None:
         """The run of commands is over: it becomes its summary line (printed now where it could not be drawn live)."""
