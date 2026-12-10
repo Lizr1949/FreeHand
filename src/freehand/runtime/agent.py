@@ -55,6 +55,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import providers as _providers
     from . import compaction as _compaction
     from . import progress as _progress
+    from . import observation as _observation
     from . import shellenv as _shellenv
     from . import calltrace as _trace
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
@@ -63,6 +64,7 @@ except ImportError:                    # run as a script (container mode): its o
     import providers as _providers  # noqa: E402
     import compaction as _compaction  # noqa: E402
     import progress as _progress  # noqa: E402
+    import observation as _observation  # noqa: E402
     import shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
@@ -331,12 +333,12 @@ def _compact_spec() -> dict[str, Any]:
         "description": (
             "Summarize older conversation history into a compact checkpoint and keep the most recent messages word "
             "for word. Call this on your own initiative at a natural boundary: a milestone or subtask is finished, a "
-            "report or patch has landed, or bulky raw output is no longer needed. Compacting at a boundary is cheap "
-            "and safe; waiting until the window looks full is not required. Judge the size by the percentage in the "
-            "status line (context X / window, Y% full), not by the cumulative 'billed in' counter, which counts every "
-            "request and is mostly cache hits. Below roughly half the window you rarely need this. The harness runs "
-            "the summarizer after the current batch of tool calls, then the next request continues from the summary. "
-            "Recent tool calls and results are never split. Do not call it every turn."
+            "report or patch has landed, or bulky raw output is no longer needed. The harness runs the summarizer "
+            "after the current batch of tool calls, then the next request continues from the summary. Recent tool "
+            "calls and results are never split. keep_recent_percent is a share of the current conversation, not of "
+            f"the model window; omit it to keep the most recent {_compaction.MODEL_KEEP_PERCENT_DEFAULT}%, or pass 0 "
+            "to summarize everything before the newest user turn (a single-turn task falls back to its last safe "
+            "boundary). Do not call it every turn."
         ),
         "parameters": {
             "type": "object",
@@ -346,11 +348,15 @@ def _compact_spec() -> dict[str, Any]:
                     "description": ("Required: why you are compacting now, in active voice and in the person's "
                                     "language. A short sentence, not the summary itself."),
                 },
-                "keep_recent_tokens": {
+                "keep_recent_percent": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": ("Choose this yourself: how many tokens of the newest conversation to keep word "
-                                    "for word. Omit only if you want the session default."),
+                    "minimum": 0,
+                    "maximum": 90,
+                    "description": ("Omit to keep the most recent "
+                                    f"{_compaction.MODEL_KEEP_PERCENT_DEFAULT}% of the current conversation. "
+                                    "0 summarizes everything before the newest user turn (or the last safe "
+                                    "boundary in a single-turn task). This is a percentage of the conversation, "
+                                    "not of the model window."),
                 },
                 "summary_tokens": {
                     "type": "integer",
@@ -437,6 +443,11 @@ def invalid_arguments(name: str | None, args: Any) -> str | None:
                 n = int(n.strip())
             if n is not None and (type(n) is not int or not 1 <= n <= 2**53 - 1):
                 return f"compact: {key} must be a positive integer; nothing was compacted"
+        n = args.get("keep_recent_percent")
+        if isinstance(n, str) and n.strip().isdigit():
+            n = int(n.strip())
+        if n is not None and (type(n) is not int or not 0 <= n <= 90):
+            return "compact: keep_recent_percent must be an integer between 0 and 90; nothing was compacted"
     return None
 
 
@@ -980,7 +991,8 @@ class Agent:
             tools = ("Tools: bash; compact (summarize older conversation into a checkpoint on your own initiative "
                      "at a natural milestone boundary, or when the context has grown large; do not wait for the "
                      "user to ask)")
-        self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
+        text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        self.prompt = (text.replace("{transcript_path}", str(self.h / "transcript.json"))
                        .replace("{image_part}", self.provider.image_part)
                        .replace("{tools}", tools))
         if model_triggered:
@@ -988,15 +1000,19 @@ class Agent:
             self.prompt = self.prompt.replace("Tool: bash.", f"{tools}.")
             # Put the proactive-compaction permission next to the paragraph that explains the editable transcript.
             note = ("You may also compress the context proactively. Call the compact tool when older history is no "
-                    "longer needed: it summarizes the older messages into a checkpoint and keeps the most recent "
-                    "messages word for word. The user does not need to ask; you decide when the context has grown "
-                    "large enough, how much recent context to keep, and how long the summary should be. Prefer a "
-                    "natural boundary, such as the end of a milestone. Judge the size by the 'Y% full' figure in the "
-                    "status line; 'billed in' is the cumulative count over all requests, not the context. Do not "
-                    "call it every turn.")
+                    "longer needed: it folds the older messages into a checkpoint and keeps the most recent messages "
+                    "word for word. Decide from the work, not from a number: a milestone or subtask is finished, "
+                    "exploration has been superseded by a conclusion, a large log or failed attempt is no longer "
+                    "relevant, or you notice the conversation drifting. Prefer a natural boundary. Omit "
+                    "keep_recent_percent to keep the most recent %d%% of the current conversation; pass 0 to "
+                    "summarize everything before the newest user turn. You can also edit transcript.json directly "
+                    "when you only need to remove specific large outputs; both edits and compact take effect on the "
+                    "next request. Do not call it every turn." % _compaction.MODEL_KEEP_PERCENT_DEFAULT)
             marker = "you will see it on the next turn.\n"
             if marker in self.prompt:
                 self.prompt = self.prompt.replace(marker, marker + "\n" + note + "\n", 1)
+            else:
+                self.prompt = self.prompt.rstrip("\n") + "\n\n" + note + "\n"
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
 
@@ -1471,6 +1487,7 @@ class Agent:
 
     def compact_context(self, *, force: bool = False, model_triggered: bool = False,
                         keep_recent_tokens: int | None = None,
+                        keep_recent_percent: int | None = None,
                         summary_tokens: int | None = None) -> bool:
         opts = _compaction.settings(self.cfg)
         self.last_compaction = None
@@ -1480,14 +1497,39 @@ class Agent:
         limit = _compaction.threshold(self.cfg, opts if opts["enabled"] else {**opts, "threshold_tokens": None})
         if not force and not model_triggered and (limit is None or before <= limit):
             return False
-        keep = opts["keep_recent_tokens"] if keep_recent_tokens is None else keep_recent_tokens
+        item_tokens = _compaction.estimate(self.items)
+        keep, prefer_user_cut = _compaction.keep_tokens_for(
+            item_tokens, keep_recent_percent, keep_recent_tokens, model_triggered)
+        if keep > 0 and self.items:
+            # A fixed floor can exceed everything after the first item and leave prepare() with no boundary.
+            # Clamp it so at least the first item can always be summarized; the actual share is reported back.
+            keep = min(keep, max(1, item_tokens - _compaction.estimate(self.items[0])))
+        keep_percent: float = round(keep * 100.0 / item_tokens, 1) if item_tokens else 0.0
         summary_target = opts["summary_tokens"] if summary_tokens is None else summary_tokens
-        prepared = _compaction.prepare(self.items, keep)
+        diagnostics: dict[str, Any] = {}
+        prepared = _compaction.prepare(self.items, keep, prefer_user_cut=prefer_user_cut,
+                                       diagnostics=diagnostics)
         if prepared is None:
-            self.last_compaction = {"ok": False,
-                                    "error": "there is no older history that can be summarized safely "
-                                             "(the conversation is too short, or a tool call has no result yet)"}
+            reason = diagnostics.get("reason")
+            detail = {
+                "too_short": "only the current request is in the transcript",
+                "pending_tool": "a tool call is still waiting for its result, so the history cannot be cut safely",
+                "no_safe_boundary": "there is no safe boundary older than the current turn",
+            }.get(reason, "there is no older history that can be summarized safely")
+            self.last_compaction = {"ok": False, "keep_tokens": keep, "item_tokens": item_tokens,
+                                    "keep_percent": keep_percent,
+                                    "error": detail}
             return False
+        removed = max(0, item_tokens - _compaction.estimate(prepared["kept"]))
+        if removed <= 0:
+            self.last_compaction = {"ok": False, "keep_tokens": keep, "item_tokens": item_tokens,
+                                    "keep_percent": keep_percent,
+                                    "error": "the retained suffix already covers the whole conversation"}
+            return False
+        parts = 1 + (1 if prepared["prefix"] else 0)
+        per_part = max(256, removed // 2 // parts)
+        if summary_target is not None:
+            summary_target = min(int(summary_target), per_part)
         reason = "model" if model_triggered else ("overflow" if force else ("threshold" if opts["enabled"] else "fallback"))
         self._check_cancel()
         original, original_cfg = self.items, self.cfg
@@ -1505,7 +1547,7 @@ class Agent:
             for messages, previous, split in tasks:
                 if not messages and not previous:
                     continue
-                target = None if split else summary_target
+                target = summary_target
                 if target is not None:
                     target = min(int(target), int(original_cfg.get("max_output_tokens") or 16384))
                 content = _compaction.prompt(messages, self.provider, previous, split, target_tokens=target)
@@ -1576,6 +1618,8 @@ class Agent:
         self.save_meta()
         self.last_compaction = {"ok": True, "tokens_before": before, "tokens_after": self.context_est,
                                 "old_items": len(original), "new_items": len(replacement),
+                                "kept_tokens": _compaction.estimate(prepared["kept"]),
+                                "keep_percent": keep_percent,
                                 "archive": str(archive)}
         self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
                               old_items=len(original), new_items=len(replacement), archive=str(archive),
@@ -1809,6 +1853,8 @@ class Agent:
         start_turn = self.meta["turn"]
         empty_replies = 0
         progress = _progress.Reminder() if self.cfg.get("progress_updates") is True else None
+        watch = (_observation.ContextWatch(self.cfg.get("workdir") or "/app")
+                 if _compaction.settings(self.cfg)["model_triggered"] else None)
         overflow_compacted = False
         while True:
             m = self.meta
@@ -1825,7 +1871,8 @@ class Agent:
                 self.observe("delivered", text=text, images=images)
             m["turn"] += 1
             if not overflow_compacted:
-                self.compact_context()
+                if self.compact_context() and watch is not None:
+                    watch.mark_compacted()
             if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
                 return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
             if progress is not None:
@@ -1833,6 +1880,12 @@ class Agent:
                 if note:
                     self.append_note(note)
                     self.journal("progress_reminder", count=progress.sent)
+                    self.save_transcript()
+            if watch is not None:
+                note = watch.note(m["turn"])
+                if note:
+                    self.append_note(note)
+                    self.journal("context_observation", signal=watch.last_signal, text=note)
                     self.save_transcript()
             self.observe("model_call", turn=m["turn"])
             checkpoint = _compaction.usage_checkpoint(self) if _compaction.settings(self.cfg)["enabled"] else None
@@ -1845,6 +1898,8 @@ class Agent:
                 if _compaction.overflow(exc):
                     if not overflow_compacted and self.compact_context(force=True):
                         overflow_compacted = True
+                        if watch is not None:
+                            watch.mark_compacted()
                         continue
                     window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
                     return "context_full", (f"the context no longer fits the model's window{window} tokens "
@@ -1973,6 +2028,8 @@ class Agent:
                     except Exception as exc:  # noqa: BLE001  -- a tool error is the model's to see, not a crash
                         result = f"{name}: the tool call failed ({exc.__class__.__name__}: {exc})"
                         self.journal("tool_error", tool=name, error=result[:3000])
+                if watch is not None:
+                    watch.observe_tool(name, args, result)
                 self.items.append(self.provider.tool_result(call.get("call_id"), result))
                 self.observe("tool_end", name=name, args=args, result=result)
             if compact_request is not None:
@@ -1980,16 +2037,28 @@ class Agent:
                 keep = cargs.get("keep_recent_tokens")
                 if isinstance(keep, str) and keep.strip().isdigit():
                     keep = int(keep.strip())
+                percent = cargs.get("keep_recent_percent")
+                if isinstance(percent, str) and percent.strip().isdigit():
+                    percent = int(percent.strip())
                 summary = cargs.get("summary_tokens")
                 if isinstance(summary, str) and summary.strip().isdigit():
                     summary = int(summary.strip())
+                self.load_transcript_if_edited(when="before compaction")
                 ok = self.compact_context(force=True, model_triggered=True,
                                           keep_recent_tokens=keep if isinstance(keep, int) else None,
+                                          keep_recent_percent=percent if isinstance(percent, int) else None,
                                           summary_tokens=summary if isinstance(summary, int) else None)
                 outcome = self.last_compaction or {}
                 if ok:
+                    kept = outcome.get("kept_tokens")
+                    pct = outcome.get("keep_percent")
+                    suffix = (f" Kept {kept:,} tokens ({pct:g}% of the conversation)."
+                              if isinstance(kept, int) and isinstance(pct, (int, float)) else "")
                     result = (f"[harness] context compacted: {outcome['tokens_before']:,} -> "
-                              f"{outcome['tokens_after']:,} estimated tokens; the summary now leads the transcript.")
+                              f"{outcome['tokens_after']:,} estimated tokens; the summary now leads the "
+                              f"transcript.{suffix}")
+                    if watch is not None:
+                        watch.mark_compacted()
                 else:
                     result = (f"[harness] compaction did not run: {outcome.get('error') or 'no removable history'}; "
                               "the transcript is unchanged.")

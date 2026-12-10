@@ -585,3 +585,125 @@ def test_fallback_summarizes_once_on_overflow_then_retries(tmp_path):
     a.call_model = respond
     assert a.run_turn(interactive=True) == ("replied", "finished")
     assert seen == [False, True, False]
+def test_zero_percent_cuts_at_the_newest_user_turn():
+    items = history()
+    diag = {}
+    prepared = c.prepare(items, 0, prefer_user_cut=True, diagnostics=diag)
+    assert prepared is not None and diag == {}
+    assert prepared["cut"] == 2
+    assert prepared["prefix"] == []
+    assert prepared["kept"][0]["role"] == "user"
+    assert len(prepared["history"]) == 2
+
+
+def test_zero_percent_falls_back_to_a_safe_boundary_for_one_turn():
+    items = [user("inspect the build"),
+             {"type": "function_call", "call_id": "c1", "name": "bash", "arguments": "{}"},
+             {"type": "function_call_output", "call_id": "c1", "output": "log\n" * 500},
+             say("found it")]
+    diag = {}
+    prepared = c.prepare(items, 0, prefer_user_cut=True, diagnostics=diag)
+    assert prepared is not None
+    assert prepared["prefix"], "a single-turn task must still fold its tool history"
+    assert prepared["kept"][0].get("role") == "assistant"
+
+
+def test_zero_percent_with_one_request_reports_too_short():
+    diag = {}
+    assert c.prepare([user("only this")], 0, prefer_user_cut=True, diagnostics=diag) is None
+    assert diag["reason"] == "too_short"
+
+
+def test_keep_tokens_defaults_are_mode_specific():
+    assert c.keep_tokens_for(100_000, 10, None, True) == (10_000, False)
+    assert c.keep_tokens_for(8_000, 10, None, True) == (2_000, False)
+    assert c.keep_tokens_for(100_000, 0, None, True) == (0, True)
+    assert c.keep_tokens_for(100_000, None, None, True) == (
+        max(c.MODEL_MIN_KEEP_TOKENS, 10_000), False)
+    assert c.keep_tokens_for(100_000, None, 20_000, False) == (20_000, False)
+
+
+def test_compact_prompt_no_longer_discourages_early_boundaries(tmp_path):
+    a, _ = agent(tmp_path, compaction={"enabled": False, "model_triggered": True})
+    a.load_prompt()
+    assert "half the window" not in a.prompt
+    assert "You may also compress the context proactively." in a.prompt
+    assert "keep the most recent %d%%" % c.MODEL_KEEP_PERCENT_DEFAULT in a.prompt
+
+
+def test_compact_schema_exposes_percent_not_tokens(tmp_path):
+    a, mod = agent(tmp_path, compaction={"enabled": False, "model_triggered": True})
+    props = mod._compact_spec()["parameters"]["properties"]
+    assert "keep_recent_percent" in props
+    assert "keep_recent_tokens" not in props
+    assert props["keep_recent_percent"]["minimum"] == 0
+    assert props["keep_recent_percent"]["maximum"] == 90
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_percent": -1})
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_percent": 91})
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_percent": 1.5})
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_percent": 0}) is None
+    assert mod.invalid_arguments("compact", {"reason": "x", "keep_recent_percent": 90}) is None
+
+
+def test_load_prompt_heals_a_crlf_prompt(tmp_path):
+    a, _ = agent(tmp_path, compaction={"enabled": False, "model_triggered": True})
+    (a.h / "prompt.md").write_bytes(
+        b"You are a test agent.\r\n\r\nYour editable context is stored in {transcript_path}. "
+        b"You can edit it; you will see it on the next turn.\r\n\r\nAfter each turn, a status line is appended.\r\n")
+    a.load_prompt()
+    assert "\r" not in a.prompt
+    assert "You may also compress the context proactively." in a.prompt
+
+
+def test_model_triggered_zero_percent_keeps_the_newest_turn_and_reports_it(tmp_path):
+    srv = FakeResponses([[call("compact", 1, reason="stage finished", keep_recent_percent=0)],
+                         [say("checkpoint")], [say("finished")]])
+    try:
+        a, _ = agent(tmp_path, srv.url, compaction={"enabled": False, "model_triggered": True})
+        assert a.run_turn(interactive=True) == ("replied", "finished")
+        assert len(srv.requests) == 3
+        summary_input = str(srv.requests[1]["input"])
+        assert "old user request" in summary_input
+        assert "recent request" not in summary_input       # the newest turn stayed out of the summary
+        outcome = next(i["output"] for i in a.items
+                       if i.get("type") == "function_call_output" and "context compacted" in i.get("output", ""))
+        assert "context compacted" in outcome and "Kept" in outcome and "% of the conversation" in outcome
+    finally:
+        srv.close()
+
+
+def test_old_reads_age_out_of_the_observation_window(tmp_path):
+    from freehand.runtime.observation import ContextWatch
+    watch = ContextWatch(tmp_path)
+    for _ in range(3):
+        watch.observe_tool("bash", {"command": "cat src/x.py"}, "x\n[exit 0, 0.1s]")
+    first = watch.note(1)
+    assert first is not None and "src/x.py" in first
+    for i in range(20):
+        watch.observe_tool("bash", {"command": "true %d" % i}, "ok\n[exit 0, 0.1s]")
+    for turn in range(6, 12):
+        note = watch.note(turn)
+        assert note is None or "src/x.py" not in note
+
+
+def test_failure_observation_rides_the_next_request(tmp_path):
+    calls = [[call("bash", i, command="false")] for i in range(1, 5)]
+    srv = FakeResponses([*calls, [say("done")]])
+    try:
+        a, _ = agent(tmp_path, srv.url, compaction={"enabled": False, "model_triggered": True})
+        assert a.run_turn(interactive=True) == ("replied", "done")
+        joined = "\n".join(str(r.get("input")) for r in srv.requests)
+        assert "Observation: the last 4 bash calls failed" in joined
+    finally:
+        srv.close()
+
+
+def test_null_summary_target_does_not_break_compaction(tmp_path):
+    srv = FakeResponses([[call("compact", 1, reason="stage finished")], [say("checkpoint")], [say("finished")]])
+    try:
+        a, _ = agent(tmp_path, srv.url, compaction={"enabled": False, "model_triggered": True})
+        a.cfg["compaction"]["summary_tokens"] = None
+        assert a.run_turn(interactive=True) == ("replied", "finished")
+        assert c.text(a.items[0]["content"]).startswith(c.PREFIX)
+    finally:
+        srv.close()
