@@ -142,14 +142,14 @@ For weaker models these presets are a crutch; for frontier models they become a 
 | How long a command runs (execution) | fixed timeouts and poll intervals | the model sets each command's timeout and can run jobs detached |
 | What stays in context (memory) | automatic compaction at a fixed threshold | the model manages its own context at runtime |
 
-Automatic compaction is still available as an option and is off by default. If you prefer it, turn it on in
-**Settings → Context** or in `config.json`; see [docs/config.md](docs/config.md#optional-context-compaction). The
-same page can instead give the model a `compact` tool, so it calls the summarizer on its own initiative
-(`"model_triggered": true`). While it is off, a last-resort fallback summarizes only when the context would no
-longer fit the model's window, so a small model does not end its turn there.
+The model gets a `compact` tool on its own initiative by default (`"model_triggered": true`); turn it off in
+**Settings → Context** or in `config.json` to remove the tool. Automatic threshold compaction remains an option and
+is off by default; see [docs/config.md](docs/config.md#optional-context-compaction). While automatic compaction is
+off, a last-resort fallback summarizes only when the context would no longer fit the model's window, so a small
+model does not end its turn there.
 Its implementation is adapted from [pi](https://github.com/badlogic/pi-mono).
 
-Before the task begins the model sees about 0.35K tokens and one tool (two with model-triggered compaction). After every turn it also sees its own meter:
+Before the task begins the model sees about 0.35K tokens and two tools (bash, and compact by default). After every turn it also sees its own meter:
 context size, tokens (with the cached share), cost and elapsed time.
 
 The model-facing side stays this small on purpose. The human-facing side is complete: the desktop app (beta), a

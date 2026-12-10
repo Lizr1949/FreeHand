@@ -132,6 +132,10 @@ def make_session(tmp_path: Path, url: str, **config) -> Path:
     cfg = {"api_base": url, "model": "fake", "workdir": str(work), "bash_timeout_s": 20,
            "api_key_env": None, "pricing_per_token": TEST_PRICING}
     cfg.update(config)
+    # Most tests pin the base prompt and the bash-only request; model-triggered compaction is on by default in the
+    # product, so opt out here unless the test asks for it.
+    cfg.setdefault("compaction", {})
+    cfg["compaction"].setdefault("model_triggered", False)
     (h / "config.json").write_text(json.dumps(cfg))
     return h
 

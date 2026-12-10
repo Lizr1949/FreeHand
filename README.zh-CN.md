@@ -138,12 +138,13 @@ https://github.com/user-attachments/assets/ed6a45ba-9923-444d-b872-0a55e5368f16
 | 命令执行多久（执行） | 固定的超时和轮询间隔 | 模型为每条命令设定超时，也可以把任务放到后台 |
 | 上下文里留什么（记忆） | 到达固定阈值自动压缩 | 模型在运行时动态管理自己的上下文 |
 
-自动压缩仍作为可选功能保留，默认关闭。如果你更喜欢它，可以在 **Settings → Context** 或 `config.json` 中打开。同一页面也可以让模型获得 `compact` 工具（`"model_triggered": true`），由它自己决定何时调用摘要器，
+模型默认获得 `compact` 工具（`"model_triggered": true`），由它自己决定何时调用摘要器；可以在
+**Settings → Context** 或 `config.json` 中关闭，关闭后工具会消失。自动阈值压缩仍作为可选功能保留，默认关闭，
 详见 [docs/config.md](docs/config.md#optional-context-compaction)。
-自动压缩关闭时，仍有一个兜底：只有上下文即将超出模型窗口时才压缩一次，避免小模型在这里中断。
+自动阈值压缩关闭时，仍有一个兜底：只有上下文即将超出模型窗口时才压缩一次，避免小模型在这里中断。
 其实现改写自 [pi](https://github.com/badlogic/pi-mono)。
 
-任务开始前，模型看到的只有约 0.35K 个 token 和一个工具（开启模型自主压缩时为两个）。每一轮结束后，模型还能看到自己的用量：上下文大小、token 数
+任务开始前，模型看到的只有约 0.35K 个 token 和两个工具（bash 与默认开启的 compact）。每一轮结束后，模型还能看到自己的用量：上下文大小、token 数
 （含缓存命中部分）、费用和已用时间。
 
 面向模型的部分刻意保持这么小；面向人的部分则很完整：桌面应用（Beta）、浏览器界面（`freehand web`）和终端界面，支持流式

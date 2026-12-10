@@ -273,20 +273,22 @@ object to `~/.freehand/config.json` for new sessions:
 | Key inside `compaction` | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | opt into automatic threshold summaries; `false` preserves model-managed context |
-| `model_triggered` | `false` | expose a `compact` tool so the model decides when to summarize; works even when `enabled` is `false` |
+| `model_triggered` | `true` | expose a `compact` tool so the model decides when to summarize; works even when `enabled` is `false`; set `false` to remove the tool |
 | `threshold_tokens` | `null` | fixed absolute token threshold; `null` uses the model window minus reserve |
 | `reserve_tokens` | `16384` | headroom below the model's context window, not the summary's output length |
 | `keep_recent_tokens` | `20000` | recent tokens kept verbatim, rounded to safe message boundaries |
 | `summary_tokens` | `2000` | soft target for the summary's length; `null` leaves it to the summarizer |
 | `model_overrides` | `{}` | token-budget overrides keyed by exact `provider/model` |
 
-Set `model_triggered` to `true` to let the model compact on its own. Freehand then adds a `compact` tool to the
-session; the model calls it when it judges that the context has grown large, independent of `enabled` and
-`threshold_tokens`. The same summarizer, archive and failure behavior apply, and the model sees whether the summary
+`model_triggered` is on by default: Freehand adds a `compact` tool to the session and the model calls it when it
+judges that an older part of the work is no longer needed, independent of `enabled` and `threshold_tokens`. Set it
+to `false` to remove the tool and keep the base bash-only prompt. The same summarizer, archive and failure behavior apply, and the model sees whether the summary
 ran. With `enabled: false` this is the only trigger; with `enabled: true` the threshold remains a safety net for a
 model that forgets to compact. A model-triggered call runs after the current batch of tool calls, so a call and its
-result are never split. The model may pass `keep_recent_tokens` and `summary_tokens` for that call; both override
-the session defaults, and the summary target remains a soft instruction below the hard `max_output_tokens` cap. This
+result are never split. The model may pass `keep_recent_percent` (0..90, a share of the current conversation; omit
+for 10%, 0 for everything before the newest user turn) and `summary_tokens` for that call; the summary target
+remains a soft instruction below the hard `max_output_tokens` cap. `keep_recent_tokens` is still accepted by the
+runtime API for compatibility, but the tool no longer exposes a token estimate. This
 changes the session's tool list, so `prompt.md` names both tools when it is enabled.
 
 ```json
@@ -294,7 +296,6 @@ changes the session's tool list, so `prompt.md` names both tools when it is enab
   "compaction": {
     "enabled": false,
     "model_triggered": true,
-    "keep_recent_tokens": 20000,
     "summary_tokens": 2000
   }
 }

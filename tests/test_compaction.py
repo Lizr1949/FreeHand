@@ -24,7 +24,7 @@ def history(provider="openai-responses"):
 
 
 def agent(tmp_path, url="http://127.0.0.1:1", provider=providers.RESPONSES, **config):
-    opts = {"enabled": True, "threshold_tokens": 2000, "keep_recent_tokens": 200}
+    opts = {"enabled": True, "model_triggered": False, "threshold_tokens": 2000, "keep_recent_tokens": 200}
     opts.update(config.pop("compaction", {}))
     h = make_session(tmp_path, url, provider=provider, compaction=opts, **config)
     mod = load_runtime(h)
@@ -92,7 +92,8 @@ def test_disabled_keeps_existing_behavior(tmp_path):
 
 def test_defaults_and_thresholds():
     assert c.settings({})["enabled"] is False
-    assert c.settings({})["model_triggered"] is False
+    assert c.settings({})["model_triggered"] is True
+    assert c.settings({"compaction": {"model_triggered": False}})["model_triggered"] is False
     assert c.settings({})["summary_tokens"] == 2000
     cfg = {"context_window": 200000, "compaction": {"enabled": True}}
     assert c.threshold(cfg, c.settings(cfg)) == 183616
@@ -707,3 +708,14 @@ def test_null_summary_target_does_not_break_compaction(tmp_path):
         assert c.text(a.items[0]["content"]).startswith(c.PREFIX)
     finally:
         srv.close()
+
+
+def test_model_triggered_is_on_without_an_explicit_setting(tmp_path):
+    h = make_session(tmp_path, "http://127.0.0.1:1", model="fake")
+    cfg = json.loads((h / "config.json").read_text())
+    cfg.pop("compaction", None)
+    (h / "config.json").write_text(json.dumps(cfg))
+    a = load_runtime(h).Agent(h)
+    a.start()
+    assert [t["name"] for t in a.tools] == ["bash", "compact"]
+    assert "You may also compress the context proactively." in a.prompt

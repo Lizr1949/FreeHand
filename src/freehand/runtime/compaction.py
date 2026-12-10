@@ -10,7 +10,7 @@ import hashlib
 import json
 from typing import Any
 
-DEFAULTS = {"enabled": False, "model_triggered": False, "threshold_tokens": None,
+DEFAULTS = {"enabled": False, "model_triggered": True, "threshold_tokens": None,
             "reserve_tokens": 16384, "keep_recent_tokens": 20000, "summary_tokens": 2000}
 # Model-triggered compaction keeps a share of the current conversation, not a fixed token count: 20k is most of a
 # small window and a tiny slice of a large one. The floor keeps a usable suffix when the conversation is small.

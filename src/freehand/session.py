@@ -563,6 +563,10 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
     model = str((overrides or {}).get("model") or config.get("model") or "")
     config.update(model_changes(config, model))
     config.update(overrides or {})
+    # Record the runtime default explicitly so Settings and the session file agree that the model manages its context.
+    compaction = dict(DEFAULT_CONFIG["compaction"])
+    compaction.update(config.get("compaction") or {})
+    config["compaction"] = compaction
     config.setdefault("context_window", context_window(str(config["model"])) if config.get("model") else None)
     config["reasoning_effort"] = fit_effort(config.get("reasoning_effort"), model_efforts(config))
     return config
@@ -806,8 +810,10 @@ def auto_title(d: Path) -> str | None:
     with tempfile.TemporaryDirectory(prefix="freehand-title-") as td:
         h = Path(td) / "title"
         h.mkdir()
+        compaction = dict(cfg.get("compaction") or {})
+        compaction.update({"enabled": False, "model_triggered": False})
         cfg.update({"workdir": td, "reasoning_effort": "low", "max_turns": 1, "status_line": False,
-                    "progress_updates": False})
+                    "progress_updates": False, "compaction": compaction})
         (h / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
         (h / "prompt.md").write_text(TITLE_PROMPT, encoding="utf-8", newline="\n")
         agent = Agent(h)
