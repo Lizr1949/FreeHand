@@ -254,7 +254,8 @@ A model may return nothing when no natural follow-up is implied; suggestions are
 
 ### Optional context compaction
 
-Context remains model-managed by default: Freehand does not summarize or remove history automatically.
+Context remains model-managed by default: Freehand does not summarize or remove history on a schedule. The one
+exception is a last-resort fallback, described below, for a context that would no longer fit the model's window.
 To opt into rolling automatic summaries, use **Settings → Context** in the browser or desktop app, or add this
 object to `~/.freehand/config.json` for new sessions:
 
@@ -312,6 +313,12 @@ their results. If a long task must be split, its early messages get a separate s
 tools and cannot receive live steering; messages typed during it remain queued for the task. This works with
 Responses, Anthropic Messages and Chat Completions, including compatible gateways; it does not use a provider's
 native compact endpoint or automatically select a different model.
+
+**Fallback.** While `enabled` is `false`, Freehand still summarizes the same way as a last resort, but only when
+the context exceeds the model's window less `reserve_tokens` (`threshold_tokens` is ignored; without a known window,
+only an overflow error triggers it), or when the service reports an overflow. A turn that reaches that point would
+otherwise end as *context full*; a model that keeps its own context short never reaches it. Small models with short
+windows are the case it is for.
 
 Summaries are **lossy** and incur additional model usage, included in normal totals and marked as `compaction`
 in the model-call journal. Thinking blocks are excluded from summary input; each older tool result is limited

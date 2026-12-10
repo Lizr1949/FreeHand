@@ -265,8 +265,8 @@ rename.
 Not there: editing the transcript by hand (`/context` in the terminal opens it in your editor).
 
 The server listens on 127.0.0.1 only and answers only requests that carry the token in the address it printed (the
-page keeps it in a cookie). Anyone who has that address while the server runs can run commands as you, so do not
-share it, and do not put the port behind a proxy.
+page keeps it in this origin's storage, not a cookie). Anyone who has that address while the server runs can run
+commands as you, so do not share it, and do not put the port behind a proxy.
 
 The desktop app in [`desktop/`](../desktop/README.md) is a window around this page, with the system's folder dialog,
 an application menu, and a mark in the Dock when a turn ends in the background. Its server keeps running when the
@@ -380,5 +380,6 @@ summarized, even when automatic threshold compaction is off. The model can also 
 keep and a soft summary-length target per call; **Keep recent** and **Summary target** set the fallbacks used when it
 does not. Save for new conversations, or for the current conversation and
 new defaults. A running turn finishes before the setting changes. Turning it off restores model-managed behavior
-for future requests; existing summaries remain. See [configuration](config.md#optional-context-compaction) for
+for future requests; existing summaries remain. While it is off, a last-resort fallback still summarizes once
+if the context would no longer fit the model's window. See [configuration](config.md#optional-context-compaction) for
 JSON settings, per-model overrides, archives, token estimates and the information that summaries may lose.

@@ -46,7 +46,7 @@ INTERACTIVE_NOTE = ("\nThis is an interactive session with a person. A reply wit
 USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env", "bash_timeout_s", "request_extra",
                  "shell_environment_policy", "retry_budget_s", "request_max_retries", "stream_max_retries",
                  "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
-                 "next_question",
+                 "next_question", "send_reasoning",
                  "context_window", "max_output_tokens", "model_options", "service_tier")
 RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
@@ -1077,11 +1077,14 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
 
 def own_command() -> str:
     """How a command the model runs reaches this Freehand: `freehand` when that name on PATH is this installation,
-    else this interpreter (a source checkout, or a PATH without the installation's directory)."""
+    else this interpreter (a source checkout, or a PATH without the installation's directory). The desktop app's
+    bundled CLI is the program itself, not a Python that takes `-m`."""
     import shlex
     import shutil
     import sys
     found = shutil.which("freehand")
     if found and Path(found).resolve().parent == Path(sys.executable).parent:
         return "freehand"
+    if getattr(sys, "frozen", False):
+        return shlex.quote(sys.executable)
     return f"{shlex.quote(sys.executable)} -m freehand"

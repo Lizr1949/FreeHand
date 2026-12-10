@@ -99,7 +99,8 @@ provide filesystem-level transactions.
   line/character insert and delete, alternate screen, bracketed paste, application cursor keys, wide CJK characters
   and 3,000 lines of scrollback. Mouse reporting and terminal graphics protocols are not supported; use an external
   terminal for programs that require them. Terminal output never executes HTML or OSC clipboard sequences.
-- **Local web preview:** uses a loopback hostname distinct from Freehand's own origin so Freehand's session cookie is
-  never sent to your dev server. Freehand's own port is refused and top-level navigation from the iframe is blocked.
+- **Local web preview:** uses a loopback hostname distinct from Freehand's own origin, so Freehand's page storage and
+  cookies are never sent to your dev server. Freehand's own port is refused and top-level navigation from the iframe
+  is blocked.
   Servers that send restrictive `CSP` or `X-Frame-Options` headers cannot be embedded—use **Open in browser** instead.
   Similarly, if browser policy blocks inline PDF rendering, download the file or open it in the default application.

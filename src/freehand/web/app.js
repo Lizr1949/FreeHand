@@ -89,7 +89,8 @@ const view = {
   label: "", workDescription: "", filter: "",
   editing: null, popupItems: [], popupAt: 0, popupPick: null, drawer: null,
   userMessages: new Set(), sending: false, diag: [], sent: [], files: [], commands: [], projectsShown: 0,
-  busyIds: null, changes: null, retry: null, retryTimer: null, callNodes: new Set(),
+  busyIds: null, changes: null, retry: null, retryTimer: null, callNodes: new Set(), assetTicket: "",
+  assetTimer: null,
 };
 // What only this browser needs to remember (which projects are folded): gone in a private window, and that is fine.
 const recall = (key, fallback) => {
@@ -114,8 +115,9 @@ const readResponse = async (response) => {
 };
 
 async function api(path, body) {
-  const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" },
-                                              body: JSON.stringify(body) };
+  const headers = { ...window.freehandAuthHeaders() };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const options = body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) };
   let response;
   try {
     response = await fetch(path, options);
@@ -128,6 +130,75 @@ const GONE = "Freehand's server cannot be reached. Is `freehand web` still runni
 const STALE = "This page is from a server that has since restarted. Open the address `freehand web` printed "
   + "(running it again prints it); what you typed is kept.";
 const at = (path) => `/api/sessions/${view.session}/${path}`;
+const withTicket = (path, ticket) => `${path}${path.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`;
+const authURL = (path) => {
+  if (!view.assetTicket) throw new Error("This conversation has no asset ticket; reopen it.");
+  return withTicket(path, view.assetTicket);
+};
+const scheduleAssetTicket = (id, expiresIn) => {
+  clearTimeout(view.assetTimer);
+  view.assetTimer = null;
+  if (!(Number(expiresIn) > 0)) return;
+  view.assetTimer = setTimeout(() => { if (view.session === id) void refreshAssetTicket(id); },
+                               Math.max(250, Number(expiresIn) * 500));
+};
+// The ticket the page holds is given more time, not replaced: the URLs already built with it (an image not loaded
+// yet, the event stream when it reconnects) carry it, and a new one would leave them refused once the old ran out.
+const refreshAssetTicket = async (id) => {
+  const held = view.assetTicket, load = sessionLoad;
+  const current = () => view.session === id && load === sessionLoad;
+  try {
+    const scope = encodeURIComponent(`/api/sessions/${id}/`);
+    const data = await api(`/api/ticket?scope=${scope}&held=${encodeURIComponent(held)}`);
+    if (!current()) return;
+    view.assetTicket = data.ticket;
+    scheduleAssetTicket(id, data.expires_in);
+    // It had run out all the same (the computer slept past it): what the page built with it is refused now, so
+    // the session is loaded again, as it is after a lost connection.
+    if (data.ticket !== held) guard(openSession)(id);
+  } catch {
+    if (current()) view.assetTimer = setTimeout(() => { void refreshAssetTicket(id); }, 30000);
+  }
+};
+const exportSession = async (id, format = "") => {
+  try {
+    const blob = await fetchBlob(`/api/sessions/${id}/export${format ? `?format=${format}` : ""}`);
+    saveBlob(blob, `freehand-${id}.${format || "html"}`);
+  } catch (err) {
+    notice(err.message);
+  }
+};
+const downloadFile = async (sid, path, name) => {
+  try {
+    saveBlob(await fetchBlob(`/api/sessions/${sid}/download?path=${encodeURIComponent(path)}`), name);
+  } catch (err) {
+    notice(err.message);
+  }
+};
+const fetchBlob = async (path) => {
+  let response;
+  try {
+    response = await fetch(path, { headers: window.freehandAuthHeaders() });
+  } catch {
+    throw Object.assign(new Error(GONE), { code: "gone" });
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(data.error || `The server answered ${response.status}.`), data,
+                          { httpStatus: response.status });
+  }
+  return response.blob();
+};
+const saveBlob = (blob, name) => {
+  const url = URL.createObjectURL(blob);
+  const a = el("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+};
 const locationBody = () => view.cwd === null ? { project: null } : { cwd: view.cwd };
 const withCwd = (path) => view.cwd === undefined ? path
   : `${path}${path.includes("?") ? "&" : "?"}${view.cwd === null ? "no_project=1"
@@ -138,7 +209,8 @@ const withCwd = (path) => view.cwd === undefined ? path
 const fetchConnectionModels = async (id) => {
   let response;
   try {
-    response = await fetch(withCwd(`/api/models?connection=${encodeURIComponent(id)}`));
+    response = await fetch(withCwd(`/api/models?connection=${encodeURIComponent(id)}`),
+                           { headers: window.freehandAuthHeaders() });
   } catch {
     throw Object.assign(new Error(GONE), { code: "gone" });
   }
@@ -1171,7 +1243,7 @@ function userNode(ev) {
     const pics = el("div", "pics");
     for (const name of ev.pictures) {
       const img = el("img");
-      img.src = `/api/sessions/${view.session}/images/${name}`;
+      img.src = authURL(`/api/sessions/${view.session}/images/${name}`);
       img.alt = "attached image";
       img.loading = "lazy";
       pics.append(img);
@@ -1227,14 +1299,7 @@ async function fileMenu(anchor, sid, path, extra = []) {
       [info.reveal_label, () => fileAction(sid, path, "reveal")],
       ...extra,
       "-",
-      ["Download", () => {
-        const a = el("a");
-        a.href = `/api/sessions/${sid}/download?path=${encodeURIComponent(path)}`;
-        a.download = info.name;
-        document.body.append(a);
-        a.click();
-        a.remove();
-      }],
+      ["Download", () => { void downloadFile(sid, path, info.name); }],
       ["Copy path", () => copy(info.path, "file path copied")],
     ]);
   } catch (err) { toast(err.message); }
@@ -1253,19 +1318,27 @@ function fileClick(event) {
 
 // Every image entry point shares the same fitted, zoomable viewer; documents keep their side-panel tabs.
 const isImagePath = (path) => /\.(png|jpe?g|gif|webp)$/i.test(path);
+// Pictures shown together are stepped through together: one message's attachments, the composer's, one reply's.
+const PICTURES = ".pics > img, .image-preview > img, img.md-img[src]";
 function viewPicture(event) {
   const source = event.target.closest(".image-preview")?.querySelector("img")
     || (event.target.tagName === "IMG" ? event.target : null);
-  if (source) showPicture(source.currentSrc || source.src, source.alt);
+  if (!source) return;
+  let shown = [...(source.closest(".pics, #thumbs, .say")?.querySelectorAll(PICTURES) || [])];
+  if (!shown.includes(source)) shown = [source];
+  showPictures(shown.map((img) => ({ url: img.currentSrc || img.src, title: img.alt })), shown.indexOf(source));
 }
 
-function showPicture(url, title) {
+const showPicture = (url, title) => showPictures([{ url, title }], 0);
+function showPictures(pictures, at) {
   let cleanup = () => {};
   return openDialog((box, done) => {
     box.setAttribute("aria-label", "Image preview");
     const header = el("div", "picture-header");
-    const name = el("span", "picture-name file-name", title);
-    name.title = title;
+    const heading = el("div", "picture-title");
+    const name = el("span", "picture-name file-name");
+    const count = el("span", "picture-count");
+    heading.append(name);
     const controls = el("div", "picture-controls");
     const button = (cls, text, label, action) => {
       const b = el("button", `picture-control ${cls}`, text);
@@ -1284,17 +1357,24 @@ function showPicture(url, title) {
     controls.append(less, percent, more, actual, fit);
     const close = button("icon picture-close", "", "Close", () => done(null));
     close.append(icon("close"));
-    header.append(name, controls, close);
+    header.append(heading, controls, close);
     const stage = el("div", "picture-stage");
     stage.title = "Scroll to zoom · Drag to pan · Double-click to fit";
-    const img = el("img");
-    img.alt = title;
-    img.draggable = false;
-    stage.append(img);
     box.append(header, stage);
+    const step = (cls, glyph, label, by) => {
+      const b = button(`icon picture-step ${cls}`, "", label, () => show(at + by));
+      b.append(icon(glyph));
+      return b;
+    };
+    const earlier = step("picture-previous", "back", "Previous image", -1);
+    const later = step("picture-next", "chev", "Next image", 1);
+    if (pictures.length > 1) { heading.append(count); box.append(earlier, later); }
 
-    let scale = 1, x = 0, y = 0, fitted = true, loaded = false, alive = true, pinched = false;
+    let img = null;
+    let scale = 1, x = 0, y = 0, fitted = true, loaded = false, alive = true, pinched = false, swipe = null;
     const pointers = new Map();
+    // The picture follows the finger toward a neighbour; past either end there is none, so it only gives a little.
+    const pull = () => !swipe ? 0 : pictures[at - Math.sign(swipe.dx)] ? swipe.dx : swipe.dx / 3;
     const fitScale = () => Math.min(1, stage.clientWidth / img.naturalWidth, stage.clientHeight / img.naturalHeight);
     const minScale = () => Math.min(.05, fitScale());
     const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
@@ -1309,7 +1389,7 @@ function showPicture(url, title) {
       img.style.maxWidth = img.style.maxHeight = "none";
       img.style.width = `${width}px`;
       img.style.height = `${height}px`;
-      img.style.transform = `translate(${x}px, ${y}px)`;
+      img.style.transform = `translate(${x + pull()}px, ${y}px)`;
       stage.classList.toggle("pannable", maxX > 0 || maxY > 0);
       percent.textContent = `${Math.max(1, Math.round(scale * 100))}%`;
       less.disabled = scale <= minScale();
@@ -1344,10 +1424,14 @@ function showPicture(url, title) {
       return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) };
     };
     stage.addEventListener("pointerdown", (event) => {
-      if (!loaded || event.button !== 0 || (event.pointerType !== "touch" && !stage.classList.contains("pannable"))) {
-        return;
-      }
+      const touch = event.pointerType === "touch", pannable = stage.classList.contains("pannable");
+      // A finger can still swipe past a picture that is loading or failed to; a mouse has the keys and buttons.
+      if (event.button !== 0 || (touch ? !loaded && pictures.length < 2 : !pannable)) return;
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      // One finger on a picture that fits has nothing to pan, so it steps instead. A second finger makes it a pinch.
+      const swiping = touch && pointers.size === 1 && pictures.length > 1 && !pannable;
+      if (swipe && !swiping) { swipe = null; paint(); }
+      if (swiping) swipe = { x: event.clientX, y: event.clientY, dx: 0, dy: 0 };
       stage.setPointerCapture(event.pointerId);
       stage.classList.add("dragging");
       if (pointers.size > 1) { pinched = true; event.stopPropagation(); }
@@ -1359,17 +1443,63 @@ function showPicture(url, title) {
       const after = gesture(), dx = after.x - before.x, dy = after.y - before.y;
       if (pointers.size > 1 && before.distance > 0) {
         zoom(scale * after.distance / before.distance, before.x, before.y, dx, dy);
+      } else if (swipe) {
+        swipe.dx = event.clientX - swipe.x; swipe.dy = event.clientY - swipe.y;
+        paint();
       } else { x += dx; y += dy; paint(); }
     });
     const release = (event) => {
       if (!pointers.delete(event.pointerId)) return;
       if (pinched) event.stopPropagation();
       if (!pointers.size) { stage.classList.remove("dragging"); pinched = false; }
+      const swiped = swipe;
+      swipe = null;
+      if (!swiped) return;
+      // A swipe is a deliberate sideways stroke that ends on the screen; a cancelled or short one springs back.
+      const by = event.type === "pointerup" && Math.abs(swiped.dx) >= 48 && Math.abs(swiped.dx) > Math.abs(swiped.dy)
+        ? -Math.sign(swiped.dx) : 0;
+      if (by && pictures[at + by]) show(at + by);
+      else paint();
     };
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) stage.addEventListener(type, release);
+    const show = (next) => {
+      if (next < 0 || next >= pictures.length) return;
+      at = next;
+      const { url, title } = pictures[at], held = document.activeElement;
+      name.textContent = name.title = title;
+      count.textContent = `${at + 1} / ${pictures.length}`;
+      earlier.disabled = at === 0;
+      later.disabled = at === pictures.length - 1;
+      // A disabled button swallows the keys pressed on it, so focus moves to the one that still steps.
+      if (held === earlier && earlier.disabled) later.focus();
+      if (held === later && later.disabled) earlier.focus();
+      loaded = false; fitted = true; scale = 1; x = y = 0; swipe = null;
+      pointers.clear();
+      stage.classList.remove("pannable", "dragging");
+      percent.textContent = "—";
+      const picture = img = el("img");
+      picture.alt = title;
+      picture.draggable = false;
+      // A picture stepped past must not answer for the one now shown.
+      picture.addEventListener("load", () => {
+        if (!alive || img !== picture) return;
+        loaded = true; paint();
+      }, { once: true });
+      picture.addEventListener("error", () => {
+        if (alive && img === picture) stage.replaceChildren(el("p", "picture-error", "Could not load this image."));
+      }, { once: true });
+      stage.replaceChildren(picture);
+      paint();
+      picture.src = url;
+    };
     box.onkeydown = (event) => {
-      if (composing(event) || event.ctrlKey || event.metaKey || event.altKey || !loaded) return;
-      if (["+", "="].includes(event.key)) zoom(scale * 1.25);
+      if (composing(event) || event.ctrlKey || event.metaKey || event.altKey) return;
+      const sideways = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+      // Left and right pan a picture larger than the window; one that fits has nowhere to go but its neighbours,
+      // and those stay reachable past a picture that is still loading or failed to.
+      if (sideways && pictures.length > 1 && !stage.classList.contains("pannable")) show(at + sideways);
+      else if (!loaded) return;
+      else if (["+", "="].includes(event.key)) zoom(scale * 1.25);
       else if (event.key === "-") zoom(scale / 1.25);
       else if (event.key === "0") { fitted = true; x = y = 0; paint(); }
       else if (event.key === "1") zoom(1);
@@ -1380,18 +1510,10 @@ function showPicture(url, title) {
       } else return;
       event.preventDefault(); event.stopPropagation();
     };
-    img.addEventListener("load", () => {
-      if (!alive) return;
-      loaded = true; paint();
-    }, { once: true });
-    img.addEventListener("error", () => {
-      if (alive) stage.replaceChildren(el("p", "picture-error", "Could not load this image."));
-    }, { once: true });
     const resize = new ResizeObserver(paint);
     resize.observe(stage);
     cleanup = () => { alive = false; resize.disconnect(); pointers.clear(); };
-    paint();
-    img.src = url;
+    show(at);
   }, "picture").finally(() => cleanup());
 }
 
@@ -1412,7 +1534,7 @@ function bindReplyImages(node) {
       fallback.dataset.alt = img.alt;
       img.replaceWith(fallback);
     }, { once: true });
-    img.src = `/api/sessions/${view.session}/file?path=${encodeURIComponent(img.dataset.path)}`;
+    img.src = authURL(`/api/sessions/${view.session}/file?path=${encodeURIComponent(img.dataset.path)}`);
   }
 }
 
@@ -1999,7 +2121,7 @@ function previewIcon(name, label, action) {
 function previewFile(sid, path) {
   if (sid !== view.session) return;
   if (isImagePath(path)) {
-    void showPicture(`/api/sessions/${sid}/file?path=${encodeURIComponent(path)}`, baseName(path));
+    void showPicture(authURL(`/api/sessions/${sid}/file?path=${encodeURIComponent(path)}`), baseName(path));
     return;
   }
   drawerRequest++;
@@ -2031,7 +2153,7 @@ function drawFilePreview() {
     tab.panel?.remove();
     activeFile = fileTabs.filter((t) => t.sid === tab.sid).at(-1) || null;
     if (activeFile) drawFilePreview(); else closeDrawer();
-    void showPicture(`/api/sessions/${tab.sid}/file?path=${encodeURIComponent(tab.data.path)}`, tab.data.name);
+    void showPicture(authURL(`/api/sessions/${tab.sid}/file?path=${encodeURIComponent(tab.data.path)}`), tab.data.name);
     return;
   }
   const focusTabs = $("drawer-tools").contains(document.activeElement);
@@ -2138,9 +2260,9 @@ function drawFilePreview() {
         actions.append(open);
       }
       if (tab.info) {
-        const download = el("a", "btn", "Download");
-        download.href = `/api/sessions/${tab.sid}/download?path=${encodeURIComponent(tab.path)}`;
-        download.download = tab.info.name;
+        const download = el("button", "btn", "Download");
+        download.type = "button";
+        download.addEventListener("click", () => { void downloadFile(tab.sid, tab.path, tab.info.name); });
         actions.append(download);
       }
       empty.append(actions);
@@ -2157,7 +2279,7 @@ function drawFilePreview() {
       const frame = el("iframe", "preview-pdf");
       frame.title = tab.data.name;
       // Keep Chromium's native, selectable PDF renderer; its navigation chrome is opt-in, not another nested app.
-      frame.src = `/api/sessions/${tab.sid}/pdf?path=${encodeURIComponent(tab.path)}`
+      frame.src = authURL(`/api/sessions/${tab.sid}/pdf?path=${encodeURIComponent(tab.path)}`)
         + `#toolbar=${tab.pdfControls ? 1 : 0}&navpanes=0&pagemode=none&view=FitH`;
       panel.classList.add("pdf-document");
       panel.append(frame);
@@ -3091,8 +3213,8 @@ function sessionMenu(id, title, flags = {}, anchor = $("more"), extra = []) {
     [flags.archived ? "Unarchive" : "Archive", () => flagSession(id, "archived", !flags.archived)],
     [extra.length ? "More actions…" : "Export…", () => popMenu(anchor, [
       ...extra,
-      ["Export as a web page", () => { location.href = `/api/sessions/${id}/export`; }],
-      ["Export as Markdown", () => { location.href = `/api/sessions/${id}/export?format=md`; }],
+      ["Export as a web page", () => { void exportSession(id); }],
+      ["Export as Markdown", () => { void exportSession(id, "md"); }],
     ])],
     "-",
     ["Delete", () => deleteSession(id, title), "danger"],
@@ -3298,6 +3420,9 @@ let sessionReady = null;
 
 function stopListening() {
   sessionLoad += 1;                                  // even two loads of the same session can finish out of order
+  clearTimeout(view.assetTimer);
+  view.assetTimer = null;
+  view.assetTicket = "";
   notice("");
   if (dialog.open && dialog.classList.contains("rewind-dialog")) dialogResolve?.(null);
   view.reconnecting = false;
@@ -3417,6 +3542,9 @@ async function openSession(id, carry = false) {
     throw err;
   }
   if (!current()) return false;
+  if (!data.asset_ticket) throw new Error("This page is from a server that does not issue session tickets; reload it.");
+  view.assetTicket = String(data.asset_ticket);
+  scheduleAssetTicket(id, data.asset_ticket_expires_in);
   if (view.session !== id) {
     closeDrawer();
     if (carry) {
@@ -3453,7 +3581,7 @@ async function openSession(id, carry = false) {
   if (!current()) return false;
   refreshChanged();
   await new Promise((resolve) => {                // the stream is listening before anything is sent to the session
-    const stream = new EventSource(`/api/sessions/${id}/events`);
+    const stream = new EventSource(authURL(`/api/sessions/${id}/events`));
     view.stream = stream;
     const ready = () => {
       if (sessionReady === ready) sessionReady = null;
@@ -3843,7 +3971,8 @@ async function attachStored(names) {
   drawThumbs();
   for (const read of reads) {
     try {
-      const response = await fetch(`/api/sessions/${sid}/images/${read.name}`);
+      const response = await fetch(`/api/sessions/${sid}/images/${read.name}`,
+                                   { headers: window.freehandAuthHeaders() });
       if (!response.ok) throw new Error("This image could not be read back");
       const blob = await response.blob();
       const data = await new Promise((resolve, reject) => {
@@ -3911,7 +4040,7 @@ function waitingNode(entry) {
     const pics = el("div", "pics");
     for (const image of entry.images) {
       const img = el("img");
-      img.src = image.url || `/api/sessions/${sid}/queued-images/${image.picture}`;
+      img.src = image.url || authURL(`/api/sessions/${sid}/queued-images/${image.picture}`);
       img.alt = image.name;
       pics.append(img);
     }
@@ -3928,7 +4057,8 @@ function waitingNode(entry) {
       // Read attachments before withdrawing: a failed read must leave the message safely in the queue.
       const images = await Promise.all((entry.images || []).map(async (image) => {
         if (image.data) return image;
-        const response = await fetch(`/api/sessions/${sid}/queued-images/${image.picture}`);
+        const response = await fetch(`/api/sessions/${sid}/queued-images/${image.picture}`,
+                                     { headers: window.freehandAuthHeaders() });
         if (!response.ok) throw new Error("This image could not be read back");
         const blob = await response.blob();
         const url = await new Promise((resolve, reject) => {
@@ -4079,7 +4209,7 @@ const COMMANDS = [
   ["/rename", "give this session a title",
    () => (view.session ? renameSession(view.session, view.state.title) : toast("there is no session yet"))],
   ["/export", "save this session as a web page",
-   () => (view.session ? (location.href = at("export")) : toast("there is no session yet"))],
+   () => (view.session ? void exportSession(view.session) : toast("there is no session yet"))],
   ["/copy", "copy the model's last reply", () => copyLast()],
   ["/pin", "pin this session to the top of its project, or unpin it",
    () => (view.session ? flagSession(view.session, "pinned", !view.state.pinned) : toast("there is no session yet"))],
@@ -5150,7 +5280,7 @@ const tryAgain = guard(async (n, text) => {
   drawHistory(done.history);
   setState(done.state);
   const pictures = done.pictures || [];
-  view.sentPics = pictures.length ? pictures.map((name) => `/api/sessions/${view.session}/images/${name}`) : null;
+  view.sentPics = pictures.length ? pictures.map((name) => authURL(`/api/sessions/${view.session}/images/${name}`)) : null;
   const sentState = view.state;
   try {
     await api(at("message"), { text, pictures });

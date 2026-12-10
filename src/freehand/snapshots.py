@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import hashlib
+import itertools
 import json
 import os
 import subprocess
@@ -39,6 +40,10 @@ class SnapshotError(Exception):
     pass
 
 
+class SnapshotTimeout(SnapshotError):
+    pass
+
+
 class SnapshotConflict(SnapshotError):
     """Someone changed the same lines a turn changed. Nothing was restored; force=True overwrites *paths*."""
 
@@ -60,6 +65,29 @@ def store_for(workdir: Path) -> Path:
     return root / "snapshots" / f"{workdir.resolve().name or 'root'}-{key}"
 
 
+def ignores_case(folder: Path) -> bool:
+    """Whether names in *folder* ignore case, as on a Windows drive in WSL. An entry with a letter in its name tells
+    (the same file under the name with its case swapped); the folder's own name speaks for its parent, as a fallback."""
+    try:
+        entries = list(itertools.islice(folder.iterdir(), 200))
+    except OSError:
+        return False
+    for path in [*entries, folder]:
+        swapped = path.name.swapcase()
+        if swapped == path.name:
+            continue
+        try:
+            own = os.lstat(path)
+        except OSError:
+            continue
+        try:
+            other = os.lstat(path.with_name(swapped))
+        except OSError:
+            return False
+        return (own.st_dev, own.st_ino) == (other.st_dev, other.st_ino)
+    return False
+
+
 class Snapshots:
     def __init__(self, session_dir: Path, workdir: Path) -> None:
         own = session_dir / "snapshots.git"          # a session from before the shared store keeps its own
@@ -67,12 +95,23 @@ class Snapshots:
         self.index = session_dir / "snapshots.json"
         self.workdir = workdir
         self.disabled: str | None = None
+        self._permanent_disabled = False
+        self._consecutive_timeouts = 0
         self.overwritten: tuple[str, list[str]] | None = None   # (commit of the files before, paths) after force
         self.lock = threading.RLock()                # a diff asked for from another thread while a turn checkpoints
         self._held = 0                               # how deep this process is inside the file lock
+        self._flocked = False
+        self._ignore_case: bool | None = None
         home = Path.home().resolve()
         if workdir.resolve() in (home, Path("/")):
             self.disabled = f"undo is off when working directly in {workdir}"
+            self._permanent_disabled = True
+
+    def _clear_stale_index_lock(self) -> None:
+        try:
+            (self.git_dir / "index.lock").unlink(missing_ok=True)
+        except OSError:
+            pass
 
     @contextlib.contextmanager
     def _locked(self) -> Any:
@@ -88,29 +127,45 @@ class Snapshots:
                 return
             self.git_dir.mkdir(parents=True, exist_ok=True)
             with open(self.git_dir / "freehand.lock", "a+") as f:
+                flocked = False
                 try:
                     import fcntl
                     fcntl.flock(f, fcntl.LOCK_EX)
+                    flocked = True
                 except (ImportError, OSError):   # pragma: no cover  (no flock: the thread lock still holds)
                     pass
                 self._held = 1
+                self._flocked = flocked
                 try:
+                    if flocked:
+                        self._clear_stale_index_lock()
                     yield
                 finally:
                     self._held = 0
+                    self._flocked = False
 
     def _git(self, *args: str, check: bool = True) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        try:
-            with self._locked():
+        # The repository sits on FREEHAND_HOME's file system. Where the work tree's ignores case and that one does
+        # not (a Windows drive in WSL), git must compare names as the work tree does: otherwise a case-only rename
+        # looks like a new file beside the old one, and undo deletes the only copy. Given on every call, so
+        # repositories made before this are covered too.
+        if self._ignore_case is None:
+            self._ignore_case = ignores_case(self.workdir)
+        case = ["-c", "core.ignorecase=true"] if self._ignore_case else []
+        with self._locked():
+            try:
                 out = subprocess.run(
-                    [*GIT, f"--git-dir={self.git_dir}", f"--work-tree={self.workdir}", *IDENTITY, *args],
+                    [*GIT, *case, f"--git-dir={self.git_dir}", f"--work-tree={self.workdir}", *IDENTITY, *args],
                     cwd=self.workdir, capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
                     env=env)
-        except FileNotFoundError:
-            raise SnapshotError("git is not installed") from None
-        except subprocess.TimeoutExpired:
-            raise SnapshotError(f"snapshot took longer than {TIMEOUT_S}s (too many files?)") from None
+            except FileNotFoundError:
+                self._permanent_disabled = True
+                raise SnapshotError("git is not installed") from None
+            except subprocess.TimeoutExpired:
+                if self._flocked:
+                    self._clear_stale_index_lock()
+                raise SnapshotTimeout(f"snapshot took longer than {TIMEOUT_S}s (too many files?)") from None
         if check and out.returncode != 0:
             raise SnapshotError((out.stderr or out.stdout).strip()[:500])
         return out.stdout
@@ -204,13 +259,25 @@ class Snapshots:
 
     def checkpoint(self, label: str) -> str | None:
         """Record the files as they are before a turn. Returns the commit, or None when undo is unavailable."""
-        if self.disabled:
+        if self._permanent_disabled:
             return None
         try:
             commit = self._commit(f"before: {label[:200]}")
-        except SnapshotError as exc:
-            self.disabled = f"undo is off for this session: {exc}"
+        except SnapshotTimeout as exc:
+            self._consecutive_timeouts += 1
+            if self._consecutive_timeouts >= 2:
+                self._permanent_disabled = True
+                self.disabled = f"undo is off for this session: {exc}"
+            else:
+                self.disabled = f"undo is off until the next checkpoint succeeds: {exc}"
             return None
+        except SnapshotError as exc:
+            self._consecutive_timeouts = 0
+            reason = "for this session" if self._permanent_disabled else "until the next checkpoint succeeds"
+            self.disabled = f"undo is off {reason}: {exc}"
+            return None
+        self._consecutive_timeouts = 0
+        self.disabled = None
         entries = self.entries()
         entries.append({"commit": commit, "label": label[:200], "time": time.time(),
                         "owner": self.index.parent.name})

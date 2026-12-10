@@ -70,7 +70,7 @@ StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamIn
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
 image_mime = _providers.image_mime
 
-VERSION = "0.1.3"
+VERSION = "0.1.5"
 H = Path(os.environ.get("FREEHAND_SESSION", "/freehand"))
 RUNTIME_DIR = Path(__file__).resolve().parent
 RETRY_DELAY_S = 0.2
@@ -774,6 +774,7 @@ class Agent:
         self.edited_pending: bool = False   # an edited transcript has not yet been accepted by the API
         self.context_est: int | None = None # the estimated context after an edit, until a request reports usage
         self.notes: list[str] = []          # harness notes queued for the next turn
+        self.state_loaded = False           # start() has read the session's transcript and metadata
         self.meta: dict[str, Any] = {
             "turn": 0, "t0": now(), "status": "running", "finish_summary": None, "model_calls": 0,
             "input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0,
@@ -1473,11 +1474,10 @@ class Agent:
                         summary_tokens: int | None = None) -> bool:
         opts = _compaction.settings(self.cfg)
         self.last_compaction = None
-        if not opts["enabled"] and not model_triggered:
-            self.last_compaction = {"ok": False, "error": "automatic compaction is disabled"}
-            return False
         before = _compaction.context_tokens(self)
-        limit = _compaction.threshold(self.cfg, opts)
+        # Off, compaction is still a last resort at the window's edge: a turn that overflows is lost anyway, and a
+        # model that keeps its own context short never gets there. The person's start point is for opting in.
+        limit = _compaction.threshold(self.cfg, opts if opts["enabled"] else {**opts, "threshold_tokens": None})
         if not force and not model_triggered and (limit is None or before <= limit):
             return False
         keep = opts["keep_recent_tokens"] if keep_recent_tokens is None else keep_recent_tokens
@@ -1579,7 +1579,7 @@ class Agent:
                                 "archive": str(archive)}
         self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
                               old_items=len(original), new_items=len(replacement), archive=str(archive),
-                              reason=reason)
+                              reason=reason, fallback=not opts["enabled"])
         return True
 
     def replace_tool_result(self, call_id: Any, result: str) -> bool:
@@ -1731,6 +1731,7 @@ class Agent:
     def start(self) -> bool:
         """Load state, config and prompt. Returns whether an earlier run of this session was resumed."""
         resumed = self.load_state()
+        self.state_loaded = True
         self.load_config()
         previous = getattr(self, "provider", None)
         if hasattr(previous, "close"):
@@ -1841,7 +1842,7 @@ class Agent:
                 # An effort validation error cannot be repaired by rewriting the conversation or dropping thinking.
                 if exc.status == 400 and re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I):
                     return "error", self.failure_text(exc)
-                if _compaction.settings(self.cfg)["enabled"] and _compaction.overflow(exc):
+                if _compaction.overflow(exc):
                     if not overflow_compacted and self.compact_context(force=True):
                         overflow_compacted = True
                         continue
@@ -2012,17 +2013,22 @@ def main() -> int:
         return agent.run()
     except SystemExit:
         raise
+    except SessionBusy as exc:
+        # Another process owns the session. Its files are current; this process loaded nothing to save.
+        agent.log(f"not started: {exc}")
+        return 2
     except BaseException:  # noqa: BLE001
         tb = traceback.format_exc()
         agent.log("crash:\n" + tb)
         agent.meta["status"] = "error"
         agent.meta["crashes"] += 1
         agent.meta["finish_summary"] = "harness process crashed; see .state/last_error.txt"
-        try:
-            agent.save_transcript(good=False)
-            agent.save_meta()
-        except Exception:  # noqa: BLE001
-            pass
+        if agent.state_loaded:
+            try:
+                agent.save_transcript(good=False)
+                agent.save_meta()
+            except Exception:  # noqa: BLE001
+                pass
         (agent.state_dir / "last_error.txt").write_text(tb, encoding="utf-8")
         return 1
 

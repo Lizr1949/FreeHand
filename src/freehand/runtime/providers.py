@@ -1187,8 +1187,9 @@ class Anthropic:
             items.append(self.note(text))
 
     def pair_calls(self, items: list[dict[str, Any]], text: str) -> int:
-        """Missing results go in a user message right after their assistant message (the API merges it with the user
-        message that follows, so the tool_result blocks come first, as they must)."""
+        """Missing results go in a user message right after their assistant message. On the wire it is joined with
+        the results that follow (joined_results), and the API merges it with a user message after it, so the
+        tool_result blocks come first, as they must."""
         missing = set(self.open_calls(items))
         added = 0
         i = 0
@@ -1320,6 +1321,23 @@ class Anthropic:
             out.append(m)
         return out
 
+    @staticmethod
+    def joined_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Consecutive user messages made only of tool results go out as one; the transcript keeps one per result.
+        Anthropic's API joins them itself. An Anthropic-compatible endpoint that does not finds the later results of
+        parallel calls missing from the message after the calls and refuses every request of the session."""
+        def results(m: dict[str, Any]) -> bool:
+            c = m.get("content")
+            return (m.get("role") == "user" and isinstance(c, list) and bool(c)
+                    and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in c))
+        out: list[dict[str, Any]] = []
+        for m in messages:
+            if out and results(m) and results(out[-1]):
+                out[-1] = {**out[-1], "content": out[-1]["content"] + m["content"]}
+            else:
+                out.append(m)
+        return out
+
     def tools(self, specs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # Streamed requests: tool inputs (patches can be long) stream as generated; they are validated before running.
         return [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"],
@@ -1387,7 +1405,8 @@ class Anthropic:
         model = cfg["model"]
         old = claude_name(model).startswith(NO_ADAPTIVE_THINKING)
         max_tokens = int(cfg.get("max_output_tokens") or (64000 if old else MAX_TOKENS))
-        messages = self.materialize_images(self.sendable(agent.items), cfg.get("workdir") or "/app")
+        messages = self.materialize_images(self.joined_results(self.sendable(agent.items)),
+                                           cfg.get("workdir") or "/app")
         system = takes_system(model)
         # A system message must precede an assistant message or end the list. One that does not (the person's next
         # message, or an item the model appended to its transcript, follows it), and every one on a model that takes

@@ -92,6 +92,7 @@ class Conversation:
         self.cancel_done = threading.Event()
         self.cancel_done.set()
         self.status = "error"
+        self.not_sent = False               # the turn ended before the prompt was recorded
         self.tool: str | None = None
         self.output = ""
         self.finished: threading.Thread | None = None
@@ -138,6 +139,8 @@ class Conversation:
                 self.tool = None
             elif kind == "turn_end":
                 self.status = event["status"]
+                # only a session another process took first ends in an error with the message handed back
+                self.not_sent = self.status == "error" and bool(event.get("not_sent"))
                 if self.status not in ("replied", "interrupted", "error"):
                     self.text("agent_message_chunk", event.get("summary", ""))
 
@@ -148,7 +151,7 @@ class Conversation:
                 raise RpcError(-32000, "A prompt is already running in this session.")
             if session.credentials_problem(self.ctl.agent.cfg):
                 raise RpcError(-32000, "Authentication required. Run `freehand login` in a terminal first.")
-            self.active, self.cancelled, self.status = True, False, "error"
+            self.active, self.cancelled, self.status, self.not_sent = True, False, "error", False
         try:
             self.ctl.send(text, images)
         except Exception:
@@ -167,7 +170,11 @@ class Conversation:
                         self.tool = None
                     reasons = {"replied": "end_turn", "done": "end_turn", "stopped_refusal": "refusal",
                                "stopped_max_turns": "max_turn_requests", "context_full": "max_tokens"}
-                    if self.cancelled or self.status == "interrupted":
+                    if self.not_sent:
+                        # -32000 as for the busy check in prompt(): nothing was recorded, so the client may resend
+                        reply = {"error": {"code": -32000, "message": "Session is running in another Freehand "
+                                                                      "process; the prompt was not sent."}}
+                    elif self.cancelled or self.status == "interrupted":
                         reply = {"result": {"stopReason": "cancelled"}}
                     elif self.status in reasons:
                         reply = {"result": {"stopReason": reasons[self.status]}}
@@ -364,7 +371,10 @@ class Server:
 
 
 class Stdio:
-    """Bounded output, so a client that stops reading cannot block cancellation or exhaust memory."""
+    """Bounded output: memory stays bounded however slowly the client reads, and a client that stops reading holds up a
+    sender (and with it a cancellation) for at most STALL_S, after which it counts as gone."""
+    STALL_S = 5                      # how long the client may leave one message unread before it counts as gone
+
     def __init__(self):
         self.queue: queue.Queue[bytes] = queue.Queue(maxsize=128)
         self.stopped = threading.Event()
@@ -375,10 +385,13 @@ class Stdio:
     def send(self, msg: dict[str, Any]) -> None:
         if self.stopped.is_set():
             return
-        try:
-            self.queue.put_nowait((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
-        except queue.Full:
-            self.stopped.set()
+        data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
+        # A burst, such as the replay of a long session on session/load, outruns the writer even while the client
+        # reads: wait for room. write() decides when the client has stopped reading, and sets stopped then.
+        while not self.stopped.is_set():
+            with contextlib.suppress(queue.Full):
+                self.queue.put(data, timeout=.1)
+                return
 
     def write(self) -> None:
         fd = sys.stdout.fileno()
@@ -391,7 +404,7 @@ class Stdio:
                     if self.done.is_set():
                         return
                     continue
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + self.STALL_S
                 while data and not self.stopped.is_set():
                     if time.monotonic() > deadline:
                         self.stopped.set()
@@ -402,7 +415,9 @@ class Stdio:
                         except BlockingIOError:
                             continue
         except OSError:
-            self.stopped.set()
+            pass
+        finally:
+            self.stopped.set()                 # however the writer ends, no sender is left waiting for room
 
 
 def run(overrides: dict[str, Any] | None = None) -> int:
