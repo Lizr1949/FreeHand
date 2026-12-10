@@ -1488,7 +1488,7 @@ class Agent:
                                     "error": "there is no older history that can be summarized safely "
                                              "(the conversation is too short, or a tool call has no result yet)"}
             return False
-        reason = "model" if model_triggered else ("overflow" if force else "threshold")
+        reason = "model" if model_triggered else ("overflow" if force else ("threshold" if opts["enabled"] else "fallback"))
         self._check_cancel()
         original, original_cfg = self.items, self.cfg
         last_context, context_est = self.meta["last_context_tokens"], self.context_est
