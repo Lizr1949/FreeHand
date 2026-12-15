@@ -229,9 +229,9 @@ def test_the_model_picker_says_names_as_people_do_and_which_service_offers_each(
     page.wait_for("Boolean(document.querySelector('.pop.models .model-list button'))")
     rows = page.eval("[...document.querySelectorAll('.pop.models .model-list button')].map(b => "
                      "[b.querySelector('.name').textContent, b.querySelector('.source')?.textContent || '', b.title])")
-    assert ["GPT-6.1 Sol", "acme", "acme-gpt-6.1-sol"] in rows
-    assert ["GPT-6.1 Sol", "relay", "relay-gpt-6.1-sol"] in rows
-    assert ["Claude Opus 5.5", "", "claude-opus-5-5"] in rows
+    assert ["GPT-6.1 Sol", "OpenAI API › acme", "acme-gpt-6.1-sol"] in rows
+    assert ["GPT-6.1 Sol", "OpenAI API › relay", "relay-gpt-6.1-sol"] in rows
+    assert ["Claude Opus 5.5", "OpenAI API", "claude-opus-5-5"] in rows
     # the tick sits by the current model's name, in green, so every service's word stays in one column
     assert page.eval("document.querySelector('.pop.models button.current .name').nextElementSibling"
                      ".classList.contains('i')")
@@ -240,7 +240,7 @@ def test_the_model_picker_says_names_as_people_do_and_which_service_offers_each(
                   "document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c; })()")
     rights = page.eval("[...document.querySelectorAll('.pop.models .source')]"
                        ".map(s => s.getBoundingClientRect().right)")
-    assert len(rights) == 2 and abs(rights[0] - rights[1]) < 1
+    assert len(rights) == 3 and max(rights) - min(rights) < 1
     # a search finds a model by the name it shows as well as by its own
     page.call("Input.insertText", {"text": "opus 5.5"})
     page.wait_for("document.querySelectorAll('.pop.models .model-list button').length === 1")

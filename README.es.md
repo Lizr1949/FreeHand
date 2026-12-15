@@ -52,6 +52,7 @@ modelo sabe tomarlas bien: con modelos menos potentes, los arneses tradicionales
 
 ## Novedades
 
+- **[2026.12]** ⭐ ¡Gracias a todas las personas que han dado una estrella a Freehand! Puedes verlas todas en la [página de stargazers](https://microsoft.github.io/FreeHand/stargazers/).
 - **[2026.12]** 📄 Publicamos el [artículo de Freehand](https://arxiv.org/abs/2612.02442) y lanzamos `freehand-ai` como código abierto en [PyPI](https://pypi.org/project/freehand-ai/).
 
 ## Instalación

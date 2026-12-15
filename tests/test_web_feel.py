@@ -198,7 +198,7 @@ def test_chinese_covers_the_settings_pages_and_the_pickers(page):
     for english in ("thinking", "colours", "notification", "quiet", "hidden"):
         assert english not in text, english
     page.eval("dialog.close(); view.models = ['alpha']; prefetchModels = async () => {}; pickModelAndEffort()")
-    page.wait_for("document.querySelector('.pop.models input').placeholder === '搜索模型'")
+    page.wait_for("document.querySelector('.pop.models input').placeholder === '搜索模型、连接或来源'")
     page.wait_for("document.querySelector('.model-list .star').title.startsWith('加入收藏')")
     page.eval("closeMenus(); toast('archived: out of the list, and found by search', ['Undo', () => {}])")
     page.wait_for("document.querySelector('.toast').textContent.includes('已归档')")

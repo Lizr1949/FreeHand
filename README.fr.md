@@ -52,6 +52,7 @@ modifications](CHANGELOG.md)
 
 ## Actualités
 
+- **[2026.12]** ⭐ Merci à toutes celles et ceux qui ont mis une étoile à Freehand ! Retrouvez-les tous sur la [page des stargazers](https://microsoft.github.io/FreeHand/stargazers/).
 - **[2026.12]** 📄 Publication de [l'article Freehand](https://arxiv.org/abs/2612.02442) et mise en open source de `freehand-ai` sur [PyPI](https://pypi.org/project/freehand-ai/).
 
 ## Installation

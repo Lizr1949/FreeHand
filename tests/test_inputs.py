@@ -54,7 +54,7 @@ def test_images_named_in_a_message_are_found_however_they_are_written(tmp_path):
             "also fake.png and missing.png.")
     images, problems = inputs.find_images(text, tmp_path)
     assert [p.name for p, _ in images] == ["Screen Shot.png", "a.jpg"]
-    assert images[0][1]["image_url"].startswith("data:image/png;base64,")
+    assert images[0][1] == PNG
     assert len(problems) == 1 and "fake.png was not attached (not a valid image)" in problems[0]
 
 
@@ -108,7 +108,7 @@ def test_windows_image_paths_are_converted_without_losing_separators(tmp_path, w
     spelling = quote + raw + quote
     images, problems = inputs.find_images(f"what is in {spelling}?", tmp_path)
     assert [p for p, _ in images] == [path] and problems == []
-    assert images[0][1]["image_url"].startswith("data:image/png;base64,")
+    assert images[0][1] == PNG
     assert inputs.image_path("  " + spelling + " \n", tmp_path) == path
     assert calls == [raw, raw]
 

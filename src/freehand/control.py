@@ -19,7 +19,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-from freehand import export, hooks, inputs, session, ui
+from freehand import attachments, export, hooks, inputs, session, ui
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part
 from freehand.snapshots import SnapshotError, Snapshots
 from freehand.suggestions import Suggestions
@@ -32,7 +32,7 @@ except ImportError:  # Windows: no session lock to look at, and so no turn of an
 OUTPUT_MAX = 20000            # characters of a command's output sent to an interface; the whole is in the session
 TAIL_EVERY_S = 0.2            # how often a running command's output file is read for the interface
 WATCH_EVERY_S = 0.5           # how often the journal is looked at for what another Freehand process does
-IMAGES_MAX = 8
+IMAGES_MAX = attachments.IMAGES_MAX
 
 
 
@@ -299,6 +299,7 @@ class Controller:
                 "retry": self.retry, "transport_notice": self.transport_notice,
                 "elsewhere": bool(self.elsewhere and not self.busy),
                 "pinned": bool(info.get("pinned")), "archived": bool(info.get("archived")),
+                "image_max_bytes": attachments.budget(cfg),
                 "model": cfg.get("model"), "reasoning_effort": cfg.get("reasoning_effort"),
                 "efforts": session.model_efforts(cfg, self.pending.get("model") or cfg.get("model")),
                 "compaction": cfg.get("compaction"), "progress_updates": cfg.get("progress_updates") is True,
@@ -353,7 +354,7 @@ class Controller:
         in the browser signs in, and a service of its own address that needs no key is not "not signed in"."""
         text = ui.plan_text(self.agent)
         if session.credentials_problem(self.agent.cfg) is None and (text.startswith("Not signed in")
-                                                                     or text.endswith("no API key")):
+                                                                     or text.endswith(("no API key", ui.NAME_A_KEY))):
             return f"Using {self.agent.cfg.get('api_base') or 'the configured service'}"
         return (text.replace("/login, or set", "sign in under Settings, or set")
                 .replace("no key: freehand login anthropic", "no key: add one under Settings"))
@@ -688,11 +689,14 @@ class Controller:
             text = self.mcp_refresh + "\n\n" + text
         self.mcp_refresh = None
         t0 = time.time()
-        try:
-            status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False)
-        except (Cancelled, KeyboardInterrupt):
+        kept: dict[str, Any] | None = None
+
+        def stopped() -> None:
+            # Run by submit() while it still holds the session lock: saved after that, this could replace the turn
+            # another window had started meanwhile.
             # The part of a reply on screen when it was stopped stays in the conversation, for the model too: what
             # the person read and answers is what the model goes on from. A call that had ended put its own there.
+            nonlocal kept
             cut = self._said.strip() if len(self.agent.items) == self._said_at else ""
             kept = said_item(self.agent.provider.name, cut) if cut else None
             if kept:
@@ -702,6 +706,10 @@ class Controller:
                 self.agent.items.append(kept)
                 self.agent.save_transcript()
                 self.agent.save_meta()
+
+        try:
+            status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False, on_cancel=stopped)
+        except (Cancelled, KeyboardInterrupt):
             self._said = ""
             pending = self.agent.take_pending()
             with self.lock:
@@ -831,8 +839,13 @@ class Controller:
                 if self.busy:
                     self.agent.queue_message(shared)
                 else:
-                    self.agent.add_user_context(shared)
-                    self.mine()
+                    try:
+                        self.agent.add_user_context(shared)
+                    except SessionBusy:
+                        # another window runs a turn of this session: its transcript is not this one's to write now
+                        share, self.elsewhere = False, True
+                    else:
+                        self.mine()
         event = {"type": "shell", "command": command, "rc": rc, "output": clip(output.rstrip("\n")), "shared": share}
         self.emit(event)
         return event

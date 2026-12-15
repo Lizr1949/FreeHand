@@ -483,7 +483,7 @@ def test_the_grouped_panel_in_chinese_shows_no_untranslated_chrome(client, chrom
     page.eval("freehandLanguage('zh')")
     page.wait_for("[...document.querySelectorAll('.model-groups p')].some((p) => "
                   "p.textContent.includes('设置 → 模型'))")
-    assert page.eval("document.querySelector('.pop.models input').placeholder") == "搜索模型"
+    assert page.eval("document.querySelector('.pop.models input').placeholder") == "搜索模型、连接或来源"
     assert page.eval("document.querySelector('.model-list').getAttribute('aria-label')") == "模型"
     assert page.eval("document.querySelector('.model-groups').getAttribute('aria-label')") == "其他连接的模型"
     page.wait_for("document.querySelector('.model-heading').textContent === 'A · 默认'")
@@ -855,4 +855,44 @@ def test_typing_an_id_the_default_list_also_lists_stays_on_the_default_connectio
     assert page.eval("connectionCalls") == []               # no activation: the connection did not switch
     assert wb.get(client, "connections")[1]["active"] == a
     page.eval("api = realApi")
+    clean(page)
+
+
+def test_favorites_show_their_connection_and_route_in_the_list_and_composer(client, chrome_page, monkeypatch):
+    page = chrome_page
+    models = {A_BASE: ["openai/gpt-4.1", "OpenAI/gpt-5.2", "gemini-pro"],
+              B_BASE: ["substrate-gpt-4.1", "copilot-gpt-4.1"]}
+    for base, name in [(A_BASE, "OpenRouter"), (B_BASE, "Gateway")]:
+        connections.add(client, name, {"provider": "openai-chat", "api_base": base, "auth": "none",
+                                       "model": models[base][0]}, default=base == A_BASE)
+    monkeypatch.setattr(ui, "models_now", lambda cfg: models[cfg["api_base"]])
+    sid = wb.create(client)
+    start(page, client, sid)
+    new_page(page)
+    mp.picker(page)
+    page.wait_for("document.querySelectorAll('.model-groups button').length === 2")
+    page.eval("document.querySelector('.model-list .star').click(); "
+              "document.querySelector('.model-groups .star').click()")
+    sources = "[...document.querySelectorAll('.pop.models button .source')].map(s => s.textContent)"
+    chip = "document.querySelector('#model .source')?.textContent"
+    # One prefix, even with mixed case and unprefixed models, needs no extra label.
+    assert page.eval(sources) == ["OpenRouter"] * 3 + ["Gateway › substrate", "Gateway › copilot"]
+    assert page.eval(chip) == "OpenRouter"
+    for query, expected in [("gateway", ["Gateway › substrate", "Gateway › copilot"]),
+                            ("SUBSTRATE", ["Gateway › substrate"])]:
+        page.eval(f"document.querySelector('.models input').value = {json.dumps(query)}; "
+                  "document.querySelector('.models input').dispatchEvent(new Event('input'))")
+        assert page.eval(sources) == expected
+        assert page.eval("document.querySelector('.pop.models button.on').title") == "substrate-gpt-4.1"
+    e2e._press(page, "Enter", 13)
+    page.wait_for("modelNow() === 'substrate-gpt-4.1' && !document.querySelector('.pop.models')")
+    page.wait_for("!view.modelsLoading")
+    assert page.eval(chip) == "Gateway › substrate"
+    mp.picker(page)
+    page.wait_for("document.querySelectorAll('.model-groups button').length === 3")
+    assert page.eval(sources) == ["Gateway › substrate", "Gateway › copilot"] + ["OpenRouter"] * 3
+    page.eval("closeMenus()")
+    page.eval(f"openSession({json.dumps(sid)})")
+    assert mp.picker(page) == models[A_BASE]
+    assert page.eval(sources) == ["OpenRouter"] * 3 and page.eval(chip) == "OpenRouter"
     clean(page)

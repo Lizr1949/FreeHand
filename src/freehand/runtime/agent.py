@@ -630,8 +630,9 @@ class ModelError(Exception):
         if self.status == 422:
             # Only content-schema diagnostics identify the edited history, not tool definitions or model settings.
             message = error_detail(self.body)
-            return bool(re.search(r"\b(?:messages|input)(?:\[\d+\]|\.\d+)\.content\b", message, re.I)
-                        and re.search(r"\b(?:missing field|invalid type|unknown variant|unknown field)\b", message, re.I))
+            return bool(re.search(r"\b(?:messages|input)(?:\[\d+\]|\.\d+)(?:\.content)?(?=\s|:|$)", message, re.I)
+                        and re.search(r"\b(?:missing field|invalid type|unknown variant|unknown field)\b",
+                                      message, re.I))
         # A gateway can accept the HTTP request and reject its tool history inside the stream.
         if self.status != 200 or self.code not in ("validation_error", "invalid_request_error"):
             return False
@@ -650,6 +651,8 @@ def _connection_problem(exc: BaseException | None) -> str:
     """What went wrong with a connection, in words rather than an exception's repr."""
     if isinstance(exc, StreamInterrupted):
         return "the connection was cut before the reply was finished"
+    if isinstance(exc, _providers.StreamStalled):
+        return f"the service did not answer in time ({exc})"
     if isinstance(exc, (TimeoutError, socket.timeout)):
         return "the service did not answer in time"
     if isinstance(exc, urllib.error.URLError):
@@ -974,6 +977,9 @@ class Agent:
             return
         cfg = dict(DEFAULT_CONFIG)
         cfg.update(data)
+        if not data.get("api_key_env"):
+            # Not DEFAULT_CONFIG's OPENAI_API_KEY for a config that names none: key_env() decides, by the address.
+            cfg["api_key_env"] = None
         self.cfg = cfg
 
     def load_prompt(self) -> None:
@@ -1193,7 +1199,7 @@ class Agent:
         if plan_signs(self.cfg):
             return _auth.Store().access_token(force_refresh), "chatgpt"
         if mode in ("auto", "api_key"):
-            key = _providers.api_key(self.cfg.get("api_key_env") or self.provider.api_key_env)
+            key = _providers.api_key(_providers.key_env(self.cfg, self.provider))
             if key:
                 return key, "api_key"
         return None, "none"
@@ -1308,7 +1314,7 @@ class Agent:
         # a sentence ends with a full stop, unless it ends with a link, which the stop would break when clicked
         detail = detail if detail.endswith((".", "!", "?")) or re.search(r"https?://\S+$", detail) else detail + "."
         chatgpt = self.meta.get("auth") == "chatgpt"
-        env = self.cfg.get("api_key_env") or self.provider.api_key_env
+        env = _providers.key_env(self.cfg, self.provider)
         retried = f", still after retrying for {exc.retried_s:.0f}s" if exc.retried_s else ""
         status = exc.status
         if status == 0:
@@ -1316,6 +1322,10 @@ class Agent:
         if status == 401 and self.provider.name == _providers.COPILOT:
             return "GitHub Copilot sign-in was not accepted. Run `freehand login copilot` to sign in again."
         if status == 401:
+            if not chatgpt and not env:
+                # nothing was sent to refuse: the provider's own key stays with the provider's own address
+                return (f"{host} asked for an API key and none was sent (HTTP 401): {detail} Name the variable that "
+                        'holds the key for this address with --api-key-env (or "api_key_env" in config.json).')
             fix = (f"Run {self.login_hint} to sign in again." if chatgpt else
                    f"Check the key in ${env}, or save a new one with {self.login_hint}.")
             return f"{host} did not accept the {'ChatGPT sign-in' if chatgpt else 'API key'} (HTTP 401): {detail} {fix}"
@@ -1805,28 +1815,39 @@ class Agent:
             return 1 if status in ("error", "stopped_usage_limit") else 0
 
     def add_user_context(self, text: str) -> None:
-        """Interactive, between turns: something the person shares without asking for a turn (e.g. `!command`)."""
-        self.load_transcript_if_edited(when="between turns")
-        self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
-        self.journal("user", text=text, context_only=True)
-        self.save_transcript()
-
-    def submit(self, text: str, images: list[dict[str, Any]] | None = None,
-               clear_cancel: bool = True) -> tuple[str, str]:
-        """Interactive: add the person's message (and any images) and run one turn. Returns (status, summary or reply
-        text)."""
+        """Interactive, between turns: something the person shares without asking for a turn (e.g. `!command`).
+        Raises SessionBusy while another Freehand process runs a turn of this session."""
+        # Unlocked, this save could land inside another process's turn and replace what that turn had written.
         with self._session_lock():
-            if clear_cancel:
-                self.reset_cancel()
-            self._check_cancel()
             self.sync()
-            self.load_transcript_if_edited(when="between turns")    # e.g. edited by the person with /context
-            self.flush_notes()
-            self.items.append(self.provider.user([{"type": "input_text", "text": text}, *(images or [])]))
-            self.journal("user", text=text, images=len(images or []))
-            self.meta["status"] = "running"
+            self.load_transcript_if_edited(when="between turns")
+            self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
+            self.journal("user", text=text, context_only=True)
             self.save_transcript()
-            status, summary = self.run_turn(interactive=True)
+
+    def submit(self, text: str, images: list[dict[str, Any]] | None = None, clear_cancel: bool = True,
+               on_cancel: Callable[[], None] | None = None) -> tuple[str, str]:
+        """Interactive: add the person's message (and any images) and run one turn. Returns (status, summary or reply
+        text). A turn the person stops is tidied here (*on_cancel*, by default interrupted()) before Cancelled or
+        KeyboardInterrupt goes on to the caller."""
+        with self._session_lock():
+            try:
+                self.sync()                 # first, so that a stop before the turn began tidies the session as it is
+                if clear_cancel:
+                    self.reset_cancel()
+                self._check_cancel()
+                self.load_transcript_if_edited(when="between turns")    # e.g. edited by the person with /context
+                self.flush_notes()
+                self.items.append(self.provider.user([{"type": "input_text", "text": text}, *(images or [])]))
+                self.journal("user", text=text, images=len(images or []))
+                self.meta["status"] = "running"
+                self.save_transcript()
+                status, summary = self.run_turn(interactive=True)
+            except (Cancelled, KeyboardInterrupt):
+                # Saved while the lock is still held: once it is free another process may start a turn, and a save
+                # from here after that would put this process's older transcript over that turn's.
+                (on_cancel or self.interrupted)()
+                raise
             self.meta["status"] = "idle" if status in ("replied", "done") else status
             self.meta["finish_summary"] = None if status in ("replied", "done") else summary
             if status == "error":
@@ -1835,7 +1856,8 @@ class Agent:
             return status, summary
 
     def interrupted(self) -> None:
-        """The person stopped the turn. Close tool calls left without a result so the transcript stays valid."""
+        """The person stopped the turn. Close tool calls left without a result so the transcript stays valid.
+        submit() calls this itself, under the session lock; call it only for a turn that did not go through it."""
         for call_id in self.provider.open_calls(self.items):
             self.items.append(self.provider.tool_result(call_id, "[interrupted by the user before this finished]"))
         self.notes.append("[harness] the user interrupted your previous turn.")
@@ -1917,9 +1939,11 @@ class Agent:
                     continue
                 if exc.status == 400 and UNPAIRED.search(exc.body) and self.repair_tool_pairs():
                     continue
-                if (((exc.status in (400, 422) and re.search(r"image|vision|multimodal", exc.body, re.I))
-                     or (exc.status == 200 and image_input_error(exc.body)))
-                        and self.provider.strip_images(self.items)):
+                image_rejected = ((exc.status in (400, 422)
+                                   and (re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)
+                                        or image_input_error(exc.body)))
+                                  or (exc.status == 200 and image_input_error(exc.body)))
+                if image_rejected and self.provider.strip_images(self.items):
                     # A rejected image part poisons every later request, including crash resumes: drop the attachments
                     # and keep going rather than losing the run.
                     # strip_images already leaves the existing rejection marker in place of each image.

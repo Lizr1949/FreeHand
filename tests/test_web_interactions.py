@@ -28,6 +28,12 @@ def ui(client, chrome_page):
     assert not chrome_page.exceptions
 
 
+def click_outside_menu(page):
+    # The opening menu can cover the chosen point between hit-testing the input and pressing the mouse.
+    page.wait_for("!document.querySelector('.pop')?.getAnimations().some(a => a.playState === 'running')")
+    click(page, "#input")
+
+
 @pytest.mark.parametrize("trigger", ["#more", ".workspace-menu", "#model"])
 def test_menu_pointer_and_escape_contract(ui, trigger):
     for attempt in range(2):
@@ -44,7 +50,7 @@ def test_menu_pointer_and_escape_contract(ui, trigger):
     assert ui.eval("!document.querySelector('.pop')")
     assert ui.eval(f"document.activeElement === document.querySelector({json.dumps(trigger)})")
     click(ui, trigger)
-    click(ui, "#input")
+    click_outside_menu(ui)
     assert ui.eval("!document.querySelector('.pop') && document.activeElement === input")
 
 
@@ -151,7 +157,7 @@ def test_seeded_pointer_sequences_keep_one_popup_and_preserve_the_draft(ui):
             click(ui, action)
             menu = None if menu == action else action
         elif action == "outside":
-            click(ui, "#input")
+            click_outside_menu(ui)
             menu = None
         elif action == "escape":
             key(ui, "Escape")

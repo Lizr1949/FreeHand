@@ -349,6 +349,26 @@ def test_rewind_takes_back_only_the_turns_lines_and_keeps_edits_made_between_the
     assert snaps.entries() == [] and snaps.overwritten is None
 
 
+def test_rewind_keeps_edits_to_other_files_when_the_turn_touched_a_name_git_reads_as_a_glob(tmp_path):
+    # Why: a bare `git checkout -- *.txt` expands the pathspec and overwrites files the turn never touched.
+    work, sess = tmp_path / "work", tmp_path / "home" / "sessions" / "s1"
+    work.mkdir()
+    (work / "sub").mkdir()
+    (work / "*.txt").write_text("star0\n")
+    (work / "sub" / "b.txt").write_text("b0\n")
+    sess.mkdir(parents=True)
+    snaps = Snapshots(sess, work)
+    c1 = snaps.checkpoint("turn 1")
+    (work / "*.txt").write_text("star-agent\n")
+    snaps.finish(c1, snaps.diff(c1, max_chars=0)["to"])
+    (work / "sub" / "b.txt").write_text("b-human\n")
+
+    snaps.restore_to(c1, require_end=True)
+
+    assert (work / "*.txt").read_text() == "star0\n"
+    assert (work / "sub" / "b.txt").read_text() == "b-human\n"
+
+
 def test_the_same_lines_changed_between_turns_stop_the_rewind_until_forced_and_can_be_put_back(tmp_path):
     work, snaps, turn = turns(tmp_path, {"a.txt": "a0\n", "b.txt": "b0\n", "notes.txt": "n0\n"})
     c1 = turn("turn 1", {"a.txt": "a1-agent\n"})

@@ -12,6 +12,13 @@ add model tools, change messages, or introduce automatic agent workflows.
   until the current turn finishes. When idle, either sends immediately. **Shift-Enter** inserts a new line.
   The shortcuts appear beside the composer. Queued text and images can be taken back before delivery;
   stopping or a failed turn returns unstarted follow-ups to the input.
+- Attach up to eight PNG, JPEG, GIF or WebP images per message, up to 20 MB each. The browser, desktop and
+  terminal keep images within the 4 MB sending budget byte-for-byte. Larger images are optimized locally without
+  changing the file on disk. Hover over the thumbnail to see the before and after sizes.
+  Resizing accepts up to 40 megapixels, preserves aspect ratio and limits the longest edge to 4096 pixels.
+  JPEG stays JPEG; other resized images become PNG (only the first frame of an animation is sent).
+  For a service with a smaller limit, set `image_max_bytes` in the connection configuration or in its
+  `model_options` entry for a particular model (1024 to 4000000 bytes).
 - The new-conversation page uses the README's outlined handwritten tagline beneath a large Freehand logo.
 
 ## Files and code
@@ -26,8 +33,8 @@ add model tools, change messages, or introduce automatic agent workflows.
   **Source** and **Rendered**; PNG, JPEG, GIF and WebP use the existing image endpoint. HTML and SVG never run.
 - Preview tabs preserve their individual view and scroll position. Arrow keys move between tabs. **Refresh** rereads
   a file after it changes; closing a tab does not delete the file. At most twelve previews are kept in page memory.
-- Text previews accept UTF-8 up to 2 MB; supported images are limited to 4 MB. Unsupported documents, binary data,
-  unreadable files and oversized files show an explanation. Use the existing native-open/download actions instead.
+- Text previews accept UTF-8 up to 2 MB; image file previews are limited to 4 MB. Unsupported documents,
+  binary data, unreadable files and oversized files show an explanation. Use native open or download instead.
   The API retains the session working-directory, session-directory and temporary-directory boundaries.
 - Each fenced code block has independent wrap and copy controls. Wrapping does not alter what is copied or sent.
   Copy feedback appears on the clicked control, including message copy buttons.

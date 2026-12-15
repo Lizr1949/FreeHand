@@ -14,7 +14,8 @@ from typing import Any, Iterable
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.history import FileHistory
 
-from freehand.runtime.agent import image_part, truncate_middle
+from freehand import attachments
+from freehand.runtime.agent import truncate_middle
 from freehand.session import GIT
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", "dist", "build",
@@ -183,10 +184,10 @@ class InputCompleter(Completer):
                 yield Completion("@" + path, start_position=-len(word), display=path)
 
 
-def find_images(text: str, cwd: Path, max_bytes: int = 4_000_000) -> tuple[list[tuple[Path, dict[str, Any]]], list[str]]:
-    """Image files named in a message (dragged into the terminal, quoted, or typed). Returns the images that were
-    read, as (path, input_image part), and a note for each named image that could not be attached."""
-    images: list[tuple[Path, dict[str, Any]]] = []
+def find_images(text: str, cwd: Path, max_bytes: int = attachments.OUTPUT_MAX, *,
+                remaining: int = attachments.IMAGES_MAX) -> tuple[list[tuple[Path, bytes]], list[str]]:
+    """Return the prepared bytes, so sending never reopens the unoptimized file."""
+    images: list[tuple[Path, bytes]] = []
     problems: list[str] = []
     seen: set[Path] = set()
     for match in IMAGE_RE.finditer(text):
@@ -195,12 +196,13 @@ def find_images(text: str, cwd: Path, max_bytes: int = 4_000_000) -> tuple[list[
         if path is None or path in seen:
             continue
         seen.add(path)
-        data = path.read_bytes()
-        part = image_part(data) if len(data) <= max_bytes else None
-        if part:
-            images.append((path, part))
-        else:
-            problems.append(f"{path} was not attached ({'too large' if len(data) > max_bytes else 'not a valid image'})")
+        if len(images) >= remaining:
+            problems.append(f"Only {attachments.IMAGES_MAX} images can be attached per message.")
+            break
+        try:
+            images.append((path, attachments.prepare(attachments.read(path), max_bytes)))
+        except (ValueError, OSError) as exc:
+            problems.append(f"{path} was not attached ({exc})")
     return images, problems
 
 

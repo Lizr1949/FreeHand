@@ -2393,6 +2393,8 @@
         if (fields.model.value.trim() !== selectedModel) throw new Error(tr(
           "The selected model changed. Review its limits and save again.", "所选模型已更改，请确认限额后重新保存。"));
         const next = { provider: provider.value, auth: authentication.value };
+        // Preserve advanced image budgets that have no dedicated form field.
+        if (values.image_max_bytes) next.image_max_bytes = values.image_max_bytes;
         if (!modelOnly) next.unbounded_connection_retries = network;
         const overrides = Object.create(null);
         for (const entry of modelRows.filter((r) => r.box.isConnected)) {
@@ -2400,6 +2402,8 @@
           if (!id || Object.hasOwn(overrides, id)) throw new Error(tr(
             "Each override needs a unique model ID.", "每项覆盖需要填写不重复的模型 ID。"));
           overrides[id] = {};
+          const bytes = values.model_options?.[id]?.image_max_bytes;
+          if (bytes) overrides[id].image_max_bytes = bytes;
           for (const [key, input] of Object.entries(entry.inputs)) {
             const value = input.value.trim();
             if (!value || (key === "service_tier" && provider.value !== "openai-responses")) continue;

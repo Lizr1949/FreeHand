@@ -599,12 +599,17 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 #composer .bar .chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: block;
                        border-color: transparent; background: none; color: var(--muted); }
 #composer .bar .chip:hover { background: var(--hover); color: var(--ink); }
-#composer .bar #model { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); max-width: 60%; }
-#composer .bar #model .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#composer .bar #model { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); max-width: 78%; }
+#composer .bar #model :is(.name, .source) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#composer .bar #model .source { color: var(--muted); font-size: 11.5px; }
+#composer .bar #model .source::before, #composer .bar #model .source + .effort::before { content: "· "; }
 .model-logo { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; flex: none;
               background: var(--logo) center / contain no-repeat; }
 .model-logo.mono { background: currentColor; -webkit-mask: var(--logo) center / contain no-repeat;
                    mask: var(--logo) center / contain no-repeat; }
+@media (max-width: 480px) {
+  #composer .bar #model { gap: 4px; padding-inline: 3px; }
+}
 #composer .bar #model .effort { color: var(--muted); white-space: nowrap; }
 #composer .bar #model .i { width: 14px; height: 14px; color: var(--faint); }
 #thumbs { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 0 8px; }
@@ -662,7 +667,7 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 .pop.branches-menu .branch-list { min-height: 0; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
 .pop.branches-menu .empty { color: var(--muted); font-size: 13px; padding: 10px; margin: 0; }
 /* the model chip's panel: a search, the models, the effort */
-.pop.models { width: min(340px, calc(100vw - 16px)); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.pop.models { width: min(412px, calc(100vw - 16px)); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
 .pop.models input { width: 100%; padding: 7px 10px; border: 1px solid var(--hair); border-radius: 7px;
                     background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; outline: none; }
 .pop.models input:focus { border-color: var(--muted); box-shadow: var(--ring); }
@@ -673,6 +678,7 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 .pop.models .model-list button.on { background: var(--hover); }
 .pop.models .model-groups { overflow-y: auto; overscroll-behavior: contain; max-height: 220px;
   display: flex; flex-direction: column; border-top: 1px solid var(--hair); }
+.pop.models .model-groups:empty { border: none; }
 .pop.models .model-group { display: flex; flex-direction: column; }
 .pop.models .model-groups button { justify-content: space-between; padding: 6px 10px; }
 .pop.models .model-groups button .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -888,8 +894,8 @@ dialog.picture { width: calc(100vw - 32px); height: calc(100dvh - 32px); max-wid
                  color: #fff; cursor: zoom-out; }
 dialog.picture[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; }
 dialog.picture::backdrop { background: rgba(10, 10, 14, .78); }
-.picture-header { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center;
-                  gap: 12px; min-width: 0; }
+.picture-header { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto;
+                  align-items: center; gap: 12px; min-width: 0; }
 .picture-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .picture-count { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
 .picture-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -901,7 +907,10 @@ dialog.picture::backdrop { background: rgba(10, 10, 14, .78); }
 .picture-control:disabled { opacity: .35; cursor: default; }
 .picture-zoom-in, .picture-zoom-out { font-size: 20px; }
 .picture-scale { min-width: 4em; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
-.picture-close { width: 32px; }
+.picture-actions { display: flex; gap: 4px; padding-left: 12px; border-left: 1px solid rgba(255, 255, 255, .24); }
+.picture-actions .icon, .picture-close { width: 32px; padding: 0; }
+.picture-menu { cursor: default; color: var(--ink); }
+.picture-menu kbd { margin-left: auto; color: var(--muted); font: inherit; font-size: 12px; }
 .picture-stage { grid-area: 2 / 1; display: flex; align-items: center; justify-content: center; min-width: 0;
                  min-height: 0; overflow: hidden; touch-action: none; user-select: none; overscroll-behavior: contain; }
 .picture-stage img { display: block; flex: none; max-width: 100%; max-height: 100%;
@@ -918,7 +927,8 @@ dialog.picture::backdrop { background: rgba(10, 10, 14, .78); }
 .picture-stage.dragging, .picture-stage.dragging img { cursor: grabbing; }
 @media (max-width: 520px) {
   .picture-controls { grid-row: 2; grid-column: 1 / -1; justify-content: center; }
-  .picture-close { grid-row: 1; grid-column: 3; }
+  .picture-actions { grid-row: 1; grid-column: 2 / 4; border: 0; padding: 0; }
+  .picture-close { grid-row: 1; grid-column: 4; }
 }
 dialog.picture .picture-error { color: inherit; }
 /* an image the model shows in a reply: within the column, whole on a click */
@@ -1573,8 +1583,8 @@ dialog.settings .usage-model .amount { text-align: right; font-size: 13.5px; fon
 .pop.models :is(.model-list, .model-groups) button { justify-content: flex-start; gap: 8px; border-radius: 7px; }
 .pop.models :is(.model-list, .model-groups) button .name { min-width: 0; }
 .pop.models .model-groups button .name { flex: 1; }
-.pop.models :is(.model-list, .model-groups) button .source { flex: none; font-size: 11.5px; color: var(--faint);
-  white-space: nowrap; }
+.pop.models :is(.model-list, .model-groups) button .source { flex: none; max-width: 49%; font-size: 11.5px;
+  font-weight: 400; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pop.models :is(.model-list, .model-groups) button > .i { margin-left: -2px; margin-right: auto; color: var(--ok); }
 .pop.models :is(.model-list, .model-groups) button > .i + .source { margin-left: 0; }
 .pop.models :is(.model-list, .model-groups) button > .source { margin-left: auto; }

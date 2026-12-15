@@ -1116,13 +1116,14 @@ def test_stopped_receipt_is_already_idle_and_can_rewind(project, monkeypatch):
     observed = []
     monkeypatch.setattr(session, "credentials_problem", lambda _cfg: None)
 
-    def submit(text, images, clear_cancel):
+    def submit(text, images, clear_cancel, on_cancel):
         c.agent.items.append(c.agent.provider.user([{"type": "input_text", "text": text}]))
         c.agent.journal("user", text=text)
         c.agent.save_transcript()
         assert c._last_snap.wait(5)
         started.set()
         assert c.agent._cancel.wait(5)
+        on_cancel()                         # as the real one does, before the stop reaches the controller
         raise Cancelled()
 
     def stopped(event):

@@ -503,7 +503,7 @@ class Snapshots:
                 by_source.setdefault(source, []).append(path)
         for source, paths in by_source.items():
             for i in range(0, len(paths), 200):
-                self._git("checkout", source, "--", *paths[i:i + 200])
+                self._git("checkout", source, "--", *(f":(literal){p}" for p in paths[i:i + 200]))
         # The files as they were, should the person want back what the overwrite replaced.
         self.overwritten = (now, conflicts) if conflicts else None
         return changes
@@ -586,7 +586,7 @@ class Snapshots:
                 self._clear_dir(path)
                 to_checkout.append(path)
         for i in range(0, len(to_checkout), 200):
-            self._git("checkout", commit, "--", *to_checkout[i:i + 200])
+            self._git("checkout", commit, "--", *(f":(literal){p}" for p in to_checkout[i:i + 200]))
         return changes
 
 
